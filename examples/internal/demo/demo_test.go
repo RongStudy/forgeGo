@@ -13,6 +13,7 @@ import (
 	"github.com/RongStudy/forgeGo/forge"
 	httpmodule "github.com/RongStudy/forgeGo/forge/modules/gin"
 	gormmodule "github.com/RongStudy/forgeGo/forge/modules/gorm"
+	"github.com/RongStudy/forgeGo/forge/modules/gorm/mysql"
 	redismodule "github.com/RongStudy/forgeGo/forge/modules/redis"
 	"github.com/RongStudy/forgeGo/toolkit/config"
 	mini "github.com/alicebob/miniredis/v2"
@@ -31,7 +32,7 @@ func TestExampleProfiles(t *testing.T) {
 			overrides := map[string]any{"logger": map[string]any{"min_level": "error"}}
 			var modules []forge.Module
 			if tc.mysql {
-				modules = append(modules, gormmodule.New())
+				modules = append(modules, mysql.New())
 				dsn := os.Getenv("FORGE_TEST_MYSQL_DSN")
 				ping := dsn != ""
 				if dsn == "" {

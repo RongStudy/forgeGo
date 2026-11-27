@@ -31,13 +31,24 @@
 |---|---|---|
 | `forge/modules/logger` | `logger.Get(app)`，随后 `.Raw()` 获取 Zap | `FORGE_LOGGER_MIN_LEVEL`、`FORGE_LOGGER_OUTPUT`、`FORGE_LOGGER_FILENAME` |
 | `forge/modules/gin` | `gin.Get(app)` 返回 `*gin.Engine` | `FORGE_SERVER_ADDR`；进程级 `GIN_MODE` 与显式 `server.mode` 匹配 |
+| `forge/modules/database` | `database.Get(app)` 返回 `*sql.DB` | `FORGE_DATABASE_DSN`、`FORGE_DATABASE_MAX_OPEN_CONNS` |
 | `forge/modules/gorm` | `gorm.Get(app)` / `gorm.SQLDB(app)` | `FORGE_DATABASE_DSN`、`FORGE_DATABASE_MAX_OPEN_CONNS` |
 | `forge/modules/redis` | `redis.Get(app)` 返回 `redis.UniversalClient` | `FORGE_REDIS_ADDR`、`FORGE_REDIS_USERNAME`、`FORGE_REDIS_PASSWORD` |
 
 在 Init 或路由注册回调中取得已完成初始化的依赖；若是自定义模块，声明 `DependsOn`。
 不要在 `New` 后、`Start` 前假设资源存在。遇到未注册/关闭的模块，处理明确的错误，
 不要在应用中另设全局 App。原生资源由 App 管理，业务代码不得自行 Close。
-数据库原生请求使用 `db.WithContext(c.Request.Context())`，Redis 使用同一请求 Context。
+GORM 请求使用 `db.WithContext(c.Request.Context())`，纯 SQL 用 `QueryContext` 等原生 API；Redis 使用同一请求 Context。
+
+## 选择数据库
+
+- **纯 SQL**：注册 `forge/modules/database.New(opener)`。opener 是 `func(context.Context, toolkitDB.Config) (*sql.DB, error)`，由业务决定如何创建池；例如显式导入 `toolkit/database/mysql` 后传入 `mysql.OpenPool`，不引入 GORM。
+- **GORM**：注册 `forge/modules/gorm.New(opener, dialect)`。`dialect` 接收启动 context 和已经配置的 `*sql.DB`，例如 `func(_ context.Context, pool *sql.DB) gorm.Dialector { return gormlite.OpenDB(pool) }`。应绑定到这个池，不要再用 DSN 建第二个池；方言如果在初始化阶段做 I/O，须保证它有界。可运行代码见 [SQLite 示例](../examples/web-sqlite/cmd/server/main.go)。使用 MySQL 时，也可以直接注册 `forge/modules/gorm/mysql.New()`，访问器仍用 `forge/modules/gorm`。
+- **其他原生客户端**：无需让 `pgxpool` 或非 SQL 数据库经过 `database/sql`。实现自己的 [`forge.Module`](../forge/module.go) 来初始化、发布和关闭原生资源即可，不必改 Forge 核心。
+
+纯 SQL 和 GORM 适配器使用同一个 `[database]` 配置段和 `database` 模块名，一个 App 只注册其中一种。驱动和方言在 Go 代码里显式选择，不在 TOML 里选；`dsn` 可由 `FORGE_DATABASE_DSN` 注入，是否必填取决于 opener。数据库配置变更须重启。Forge 不自动迁移表。
+
+**从旧版迁移**：将 `forge/modules/gorm.New()` 改为导入 `forge/modules/gorm/mysql` 后调用 `mysql.New()`，并从 `database.toml`、环境覆盖文件或程序化覆盖中删除 `driver = "mysql"`。保留 DSN、池参数和 `gorm.Get` / `gorm.SQLDB` 用法；直接用 Toolkit 的调用改为 `database.Open(ctx, cfg, mysql.OpenPool)`，用 `SQLDB()` 取原生池。需要 GORM 原生句柄的 Forge 应用改用上述 GORM 适配器。
 
 ## HTTP、诊断和热加载
 

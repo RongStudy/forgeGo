@@ -6,177 +6,206 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	mysqlDriver "github.com/go-sql-driver/mysql"
-	"gorm.io/gorm"
 )
 
 type connector struct {
-	closed, pings *atomic.Int32
-	err           error
+	closed, pings atomic.Int32
+	ping          func(context.Context) error
+	closeErr      error
 }
 
-func (c connector) Connect(context.Context) (driver.Conn, error) { return conn{c}, nil }
-func (c connector) Driver() driver.Driver                        { return testDriver{c} }
+func (c *connector) Connect(context.Context) (driver.Conn, error) { return conn{c}, nil }
+func (c *connector) Driver() driver.Driver                        { return testDriver{c} }
 
-type testDriver struct{ c connector }
+type testDriver struct{ c *connector }
 
 func (d testDriver) Open(string) (driver.Conn, error) { return conn{d.c}, nil }
 
-type conn struct{ c connector }
+type conn struct{ c *connector }
 
 func (c conn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unexpected query") }
 func (c conn) Begin() (driver.Tx, error)           { return nil, errors.New("unexpected transaction") }
-func (c conn) Close() error                        { c.c.closed.Add(1); return nil }
-func (c conn) Ping(context.Context) error          { c.c.pings.Add(1); return c.c.err }
+func (c conn) Close() error                        { c.c.closed.Add(1); return c.c.closeErr }
+func (c conn) Ping(ctx context.Context) error {
+	c.c.pings.Add(1)
+	if c.c.ping != nil {
+		return c.c.ping(ctx)
+	}
+	return nil
+}
+
 func enabled() Config {
 	c := DefaultConfig()
 	c.Enabled = true
-	c.DSN = "user:hidden-password@tcp(127.0.0.1:3306)/test"
 	return c
 }
+
 func TestPoolPingAndClose(t *testing.T) {
 	c := enabled()
-	var closes, pings atomic.Int32
-	db, e := open(context.Background(), c, func(string, string) (*sql.DB, error) { return sql.OpenDB(connector{&closes, &pings, nil}), nil })
-	if e != nil {
-		t.Fatal(e)
-	}
-	if db.GORM() == nil || pings.Load() != 1 {
-		t.Fatal("native object or startup Ping missing")
-	}
-	raw, e := db.SQLDB()
-	if e != nil || raw.Stats().MaxOpenConnections != 100 {
-		t.Fatal("pool limits")
-	}
-	if e := db.Ping(context.Background()); e != nil {
-		t.Fatal(e)
-	}
-	if e := db.Close(); e != nil {
-		t.Fatal(e)
-	}
-	_ = db.Close()
-	if closes.Load() != 1 {
-		t.Fatal("close is not idempotent")
-	}
-	if e := db.Ping(context.Background()); !errors.Is(e, ErrClosed) {
-		t.Fatal(e)
-	}
-	if _, e := db.SQLDB(); !errors.Is(e, ErrClosed) {
-		t.Fatal(e)
-	}
-}
-func TestDisabledFailureAndRedaction(t *testing.T) {
-	c := DefaultConfig()
-	called := false
-	opener := func(string, string) (*sql.DB, error) { called = true; return nil, errors.New("hidden-password") }
-	if _, e := open(context.Background(), c, opener); !errors.Is(e, ErrDisabled) || called {
-		t.Fatal("disabled opened pool")
-	}
-	c = enabled()
-	if _, e := open(context.Background(), c, opener); e == nil || strings.Contains(fmt.Sprintf("%#v", e), "hidden-password") {
-		t.Fatal("unsafe open error")
-	}
-	for _, f := range []string{"%v", "%+v", "%#v"} {
-		if strings.Contains(fmt.Sprintf(f, c), "hidden-password") {
-			t.Fatal("DSN leaked")
+	c.DSN = "opaque:driver-specific"
+	spy := new(connector)
+	db, err := Open(t.Context(), c, func(ctx context.Context, got Config) (*sql.DB, error) {
+		if _, ok := ctx.Deadline(); !ok || got != c {
+			t.Fatal("opener did not receive a bounded context and original config")
 		}
+		return sql.OpenDB(spy), nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	var closes, pings atomic.Int32
-	sentinel := errors.New("hidden-password")
-	_, e := open(context.Background(), c, func(string, string) (*sql.DB, error) { return sql.OpenDB(connector{&closes, &pings, sentinel}), nil })
-	if !errors.Is(e, sentinel) || closes.Load() != 1 || strings.Contains(e.Error(), "hidden-password") {
-		t.Fatal("failed startup did not close safely")
+	defer db.Close()
+	pool, err := db.SQLDB()
+	if err != nil || pool.Stats().MaxOpenConnections != c.MaxOpenConns || spy.pings.Load() != 1 {
+		t.Fatal("native pool limits or startup Ping missing", err)
 	}
-}
-
-// connect_timeout must bound only dialing; it must not become a per-query
-// read/write deadline, and an explicit DSN timeout must be respected.
-func TestConnectTimeoutDoesNotBoundQueries(t *testing.T) {
-	for _, tc := range []struct {
-		name, dsn string
-		wantDial  time.Duration
-		wantRead  time.Duration
-		wantWrite time.Duration
-	}{
-		{"default", "user:pw@tcp(127.0.0.1:3306)/test", 3 * time.Second, 0, 0},
-		{"explicit dial", "user:pw@tcp(127.0.0.1:3306)/test?timeout=9s", 9 * time.Second, 0, 0},
-		{"explicit io", "user:pw@tcp(127.0.0.1:3306)/test?readTimeout=30s&writeTimeout=40s", 3 * time.Second, 30 * time.Second, 40 * time.Second},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := enabled()
-			c.DSN, c.ConnectTimeout, c.PingOnStart = tc.dsn, "3s", false
-			var gotDSN string
-			var closes, pings atomic.Int32
-			db, e := open(context.Background(), c, func(_, dsn string) (*sql.DB, error) {
-				gotDSN = dsn
-				return sql.OpenDB(connector{&closes, &pings, nil}), nil
-			})
-			if e != nil {
-				t.Fatal(e)
-			}
-			defer db.Close()
-			parsed, e := mysqlDriver.ParseDSN(gotDSN)
-			if e != nil {
-				t.Fatal(e)
-			}
-			if parsed.Timeout != tc.wantDial || parsed.ReadTimeout != tc.wantRead || parsed.WriteTimeout != tc.wantWrite {
-				t.Fatalf("timeouts dial=%v read=%v write=%v", parsed.Timeout, parsed.ReadTimeout, parsed.WriteTimeout)
+	if err := db.Ping(t.Context()); err != nil || spy.pings.Load() != 2 {
+		t.Fatal("explicit Ping did not reach the pool", err)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if err := db.Close(); err != nil {
+				t.Error(err)
 			}
 		})
 	}
-}
-func TestValidation(t *testing.T) {
-	for i := range 7 {
-		c := enabled()
-		switch i {
-		case 0:
-			c.Driver = "postgres"
-		case 1:
-			c.DSN = ""
-		case 2:
-			c.DSN = "hidden-password-invalid"
-		case 3:
-			c.MaxOpenConns = 0
-		case 4:
-			c.MaxIdleConns = 101
-		case 5:
-			c.ConnectTimeout = "0s"
-		case 6:
-			c.ConnMaxLifetime = "-1s"
-		}
-		if c.Validate() == nil {
-			t.Fatalf("accepted bad config %d", i)
-		}
+	wg.Wait()
+	if spy.closed.Load() != 1 {
+		t.Fatal("close is not idempotent")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	if err := db.Ping(t.Context()); !errors.Is(err, ErrClosed) {
+		t.Fatal(err)
+	}
+	if _, err := db.SQLDB(); !errors.Is(err, ErrClosed) {
+		t.Fatal(err)
+	}
+}
+
+func TestDisabledAndInvalidConfigDoNotCallOpener(t *testing.T) {
+	opener := func(context.Context, Config) (*sql.DB, error) {
+		t.Fatal("unexpected opener call")
+		return nil, nil
+	}
+	if _, err := Open(t.Context(), DefaultConfig(), opener); !errors.Is(err, ErrDisabled) {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, e := Open(ctx, enabled()); !errors.Is(e, context.Canceled) {
-		t.Fatal(e)
+	if _, err := Open(ctx, enabled(), opener); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	for name, mutate := range map[string]func(*Config){
+		"max open":  func(c *Config) { c.MaxOpenConns = 0 },
+		"max idle":  func(c *Config) { c.MaxIdleConns = c.MaxOpenConns + 1 },
+		"timeout":   func(c *Config) { c.ConnectTimeout = "0s" },
+		"lifetime":  func(c *Config) { c.ConnMaxLifetime = "-1s" },
+		"idle time": func(c *Config) { c.ConnMaxIdleTime = "invalid" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := enabled()
+			mutate(&c)
+			if _, err := Open(t.Context(), c, opener); err == nil {
+				t.Fatal("accepted invalid pool settings")
+			}
+		})
+	}
+	if _, err := Open(t.Context(), enabled(), nil); !errors.Is(err, ErrMissingOpener) {
+		t.Fatal(err)
+	}
+	if _, err := Open(t.Context(), enabled(), func(context.Context, Config) (*sql.DB, error) {
+		return nil, nil
+	}); !errors.Is(err, ErrNilPool) {
+		t.Fatal(err)
 	}
 }
-func TestMySQLIntegration(t *testing.T) {
-	dsn := os.Getenv("FORGE_TEST_MYSQL_DSN")
-	if dsn == "" {
-		t.Skip("set FORGE_TEST_MYSQL_DSN to run real MySQL integration")
-	}
+
+func TestOpenAndStartupPingFailuresCloseAndRedact(t *testing.T) {
 	c := enabled()
-	c.DSN = dsn
-	db, e := Open(context.Background(), c)
-	if e != nil {
-		t.Fatal(e)
+	c.DSN = "secret-dsn"
+	const secret = "secret-dsn"
+	connectErr, closeErr := errors.New(secret+" connect"), errors.New(secret+" close")
+	assertSafe := func(t *testing.T, err error) {
+		t.Helper()
+		if !errors.Is(err, connectErr) || !errors.Is(err, closeErr) {
+			t.Fatalf("original causes lost: %v", err)
+		}
+		for _, format := range []string{"%v", "%+v", "%#v"} {
+			if strings.Contains(fmt.Sprintf(format, err), secret) || strings.Contains(fmt.Sprintf(format, c), secret) {
+				t.Fatal("sensitive information leaked")
+			}
+		}
 	}
-	defer db.Close()
-	var one int
-	if e := db.GORM().Raw("SELECT 1").Scan(&one).Error; e != nil || one != 1 {
-		t.Fatal("native query failed")
-	}
-	if e := db.GORM().WithContext(context.Background()).Transaction(func(tx *gorm.DB) error { return tx.Exec("SELECT 1").Error }); e != nil {
-		t.Fatal(e)
-	}
+	t.Run("opener returns a partial pool", func(t *testing.T) {
+		spy := &connector{closeErr: closeErr}
+		_, err := Open(t.Context(), c, func(ctx context.Context, _ Config) (*sql.DB, error) {
+			pool := sql.OpenDB(spy)
+			if err := pool.PingContext(ctx); err != nil {
+				t.Fatal(err)
+			}
+			return pool, connectErr
+		})
+		assertSafe(t, err)
+		if spy.closed.Load() != 1 {
+			t.Fatal("partial pool not closed")
+		}
+	})
+	t.Run("startup Ping fails", func(t *testing.T) {
+		spy := &connector{ping: func(context.Context) error { return connectErr }, closeErr: closeErr}
+		_, err := Open(t.Context(), c, func(context.Context, Config) (*sql.DB, error) {
+			return sql.OpenDB(spy), nil
+		})
+		assertSafe(t, err)
+		if spy.closed.Load() != 1 {
+			t.Fatal("pool not closed after startup Ping failure")
+		}
+	})
+}
+
+func TestOpenAndPingUseBoundedContexts(t *testing.T) {
+	c := enabled()
+	c.ConnectTimeout = "25ms"
+	t.Run("late opener result is closed", func(t *testing.T) {
+		c := c
+		c.PingOnStart = false
+		spy := new(connector)
+		pool := sql.OpenDB(spy)
+		_, err := Open(t.Context(), c, func(ctx context.Context, _ Config) (*sql.DB, error) {
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+				t.Fatal("opener was not bounded")
+			}
+			return pool, nil
+		})
+		if !errors.Is(err, context.DeadlineExceeded) || pool.PingContext(t.Context()) == nil || spy.pings.Load() != 0 {
+			t.Fatal("expired opener returned a usable pool", err)
+		}
+	})
+	t.Run("lazy open and health check", func(t *testing.T) {
+		c := c
+		c.PingOnStart = false
+		spy := &connector{ping: func(ctx context.Context) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Second):
+				return errors.New("Ping was not bounded")
+			}
+		}}
+		db, err := Open(t.Context(), c, func(context.Context, Config) (*sql.DB, error) {
+			return sql.OpenDB(spy), nil
+		})
+		if err != nil || spy.pings.Load() != 0 {
+			t.Fatal("unexpected startup Ping", err)
+		}
+		defer db.Close()
+		if err := db.Ping(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+	})
 }

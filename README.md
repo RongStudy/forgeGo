@@ -2,7 +2,7 @@
 
 Forge 是基于 Gin 的 Go 应用框架，管理配置、显式模块装配、启动回滚和优雅关闭。
 Toolkit 的 [Config](toolkit/config/README.md)、[Logger](toolkit/logger/README.md)、
-[MySQL/GORM](toolkit/database/README.md)、[Redis](toolkit/redis/README.md)、[HTTP Client](toolkit/httpclient/README.md) 和
+[Database](toolkit/database/README.md)、[Redis](toolkit/redis/README.md)、[HTTP Client](toolkit/httpclient/README.md) 和
 [Collection 集合工具](toolkit/collection/README.md) 可独立使用。
 两者均以 Go Package 交付；**没有 Forge CLI，也无需下载 Forge 二进制**。
 
@@ -22,13 +22,13 @@ make run                              # 生产构建，localhost:8080
 `make dev` 使用固定版本外部工具重载 Go 源码；也可运行 `make dev-air` 使用 Air。
 Forge 仅在 `dev` build 下监听配置。
 修改开发环境 `configs/development/logger.toml` 中 `min_level` 可热更新而不重启进程。
-[五种场景与 Docker 部署](examples/README.md) 包含最小、Web、Web+MySQL、Web+Redis、全量示例。
+[示例与 Docker 部署](examples/README.md) 包含最小、Web、Web+MySQL、Web+SQLite、Web+Redis 和全量示例。
 
 ## 在自己的项目使用
 
 **选哪个包？** 新建服务时，导入 `forge`、`forge/modules/gin` 和 `forge/modules/logger`；
-需要 MySQL 或 Redis 时，再添加 `forge/modules/gorm` 或 `forge/modules/redis`。已有服务只想复用
-某个组件时，直接导入 `toolkit/config`、`toolkit/logger`、`toolkit/database`、`toolkit/redis` 或
+需要数据库时，再添加 `forge/modules/database`（纯 SQL）或 `forge/modules/gorm`（GORM），由业务显式选择驱动和方言；MySQL 是独立的可选适配器。需要 Redis 时添加 `forge/modules/redis`。
+参见[数据库接入与旧版迁移](docs/QUICKSTART.md#选择数据库)。已有服务只想复用某个组件时，直接导入 `toolkit/config`、`toolkit/logger`、`toolkit/database`、`toolkit/redis` 或
 `toolkit/collection`，不用引入 Forge。
 
 **Go Module 路径是 `github.com/RongStudy/forgeGo`**，与 GitHub 仓库一致，注意保留大小写。
@@ -71,7 +71,7 @@ GIN_MODE=release FORGE_ENV=production go run ./cmd/server
 
 ```bash
 make check                         # format、vet、prod/dev tests、race、build、依赖和符号审计
-make integration                   # 隔离 MySQL/Redis 容器 + 全量验证
+make integration                   # 隔离 MySQL/Redis 容器、嵌入式 SQLite + 全量验证
 sh scripts/smoke.sh                 # HTTP、健康检查、实际 SIGTERM
 sh scripts/smoke-docker.sh          # 构建、运行和关闭生产容器
 ```
@@ -79,9 +79,9 @@ sh scripts/smoke-docker.sh          # 构建、运行和关闭生产容器
 ```text
 toolkit/             # 独立配置、日志、数据库、Redis、关联 ID 及泛型集合工具
 forge/               # App、生命周期、依赖与健康检查
-forge/modules/       # Logger、Gin、MySQL/GORM、Redis Adapter
+forge/modules/       # Logger、Gin、SQL、GORM、可选 MySQL、Redis 等 Adapter
 forge/dev/           # 仅 dev 构建的配置 watcher；默认构建为 stub
-examples/            # 五种业务示例、Air 配置、Docker 部署
+examples/            # 业务示例、Air 配置、Docker 部署
 scripts/             # 依赖审计、真实服务集成及部署 smoke tests
 docs/                # 设计、使用、排障和验收记录
 ```

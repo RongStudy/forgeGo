@@ -54,10 +54,8 @@ toolkit/
 │   └── writer.go
 ├── database/
 │   ├── config.go
-│   ├── gorm.go
-│   ├── mysql.go
-│   ├── postgres.go
-│   └── health.go
+│   ├── database.go
+│   └── mysql/              # 可选 MySQL opener
 ├── redis/
 │   ├── config.go
 │   ├── client.go
@@ -153,7 +151,7 @@ configs/
 | `app.toml` | 服务名、版本、环境、关闭超时、时区等应用公共信息 |
 | `server.toml` | HTTP 地址、端口、超时、TLS、Gin Mode |
 | `logger.toml` | 等级、格式、输出目标、轮转 |
-| `database.toml` | Driver、DSN/连接地址、连接池 |
+| `database.toml` | DSN/连接地址、连接池 |
 | `redis.toml` | 地址、认证、DB、Pool、超时 |
 | `cron.toml` | 定时任务时区、任务调度参数 |
 | `observability.toml` | Metrics、Tracing、采样等 |
@@ -351,30 +349,26 @@ Write 仅在轮转时同步执行清理和压缩，不在每条记录上扫描�
 
 ### 5.1 定位
 
-第一阶段使用 GORM 作为默认 ORM，优先支持 MySQL。PostgreSQL 可作为第二批驱动。Toolkit 负责创建连接、连接池配置、Ping、健康检查、关闭和原生对象暴露，不重新实现 GORM 查询 API。
+Toolkit 只管理 `database/sql` 连接池：配置、探活、启动失败回滚、关闭和原生对象暴露。业务显式提供 opener；通用包不导入 ORM 或驱动，不维护驱动白名单。MySQL 的 DSN 和拨号配置在可选的 `toolkit/database/mysql` 中处理；GORM 方言由上层选定。
 
 ### 5.2 建议 API
 
 ```go
-type Database struct {
-    // 内部保存 *gorm.DB、底层 *sql.DB 和只读状态
-}
+type OpenFunc func(context.Context, Config) (*sql.DB, error)
 
-func Open(ctx context.Context, cfg Config) (*Database, error)
-func (db *Database) GORM() *gorm.DB
+func Open(ctx context.Context, cfg Config, opener OpenFunc) (*Database, error)
 func (db *Database) SQLDB() (*sql.DB, error)
 func (db *Database) Ping(ctx context.Context) error
 func (db *Database) Close() error
 ```
 
-实际可直接返回 `*gorm.DB`，但应保留 Toolkit 管理资源和生命周期的入口。
+`Open` 接管 opener 返回的池，包括出错时返回的部分结果；opener 要为每个实例创建独占池，遵守初始化 context。
 
 ### 5.3 配置
 
 ```toml
 [database]
 enabled = true
-driver = "mysql"
 dsn = "${由环境变量覆盖，不建议在仓库中保存真实密码}"
 max_idle_conns = 10
 max_open_conns = 100
@@ -388,19 +382,19 @@ ping_on_start = true
 
 ### 5.4 行为要求
 
-- 创建 GORM 连接前验证 Driver/DSN。
+- 通用配置只校验池的参数，由 opener 判断是否需要 DSN 以及如何校验。驱动由 Go 代码选择。
 - 配置连接池上限、空闲连接数、最大生命周期和最大空闲时间。
 - 启动时按配置 Ping；失败返回启动错误。
 - 禁止自动执行生产 Schema 迁移。
 - Migration 建议使用独立 SQL migration 工具/目录（例如 Goose）；迁移是否执行由业务部署流程控制，不在每次服务启动时无条件执行。
-- SQL 日志等级与应用 Logger 分开配置映射，生产默认不打印参数敏感值。
+- 初始化、探活和关闭错误默认脱敏；通用包不记录 SQL。
 - Close 必须关闭底层 `*sql.DB`。
 - 如提供事务 Helper，必须使用 context 并保证 rollback/commit 处理明确。
-- DSN 变更默认不热加载；连接池数值如确认 GORM/sql.DB 支持，可受控更新。
+- DSN 和连接池参数变更当前需要重启。
 
 ### 5.5 测试
 
-使用真实 MySQL 容器/集成环境测试连接池、Ping、事务和 Close；单元测试通过接口注入或隔离适配层覆盖配置校验与初始化错误。
+使用标准库 connector 边界进行故障注入，验证禁用、超时、脱敏、回滚和幂等关闭。使用实际 SQLite 和隔离 MySQL 容器验证不同驱动上的查询、事务、Ping 和关闭；审计通用包不依赖具体驱动。
 
 ---
 
@@ -504,8 +498,8 @@ ping_on_start = true
 | TOML | pelletier/go-toml/v2 | 严格解码 |
 | Logger | uber-go/zap | 自定义 TRACE 适配 |
 | Log Rotation | Toolkit RotatingWriter | 同步、无后台 Goroutine、单进程写单文件 |
-| ORM | gorm.io/gorm | 保留原生 *gorm.DB |
-| MySQL Driver | gorm.io/driver/mysql | 按需引入 |
+| ORM | gorm.io/gorm | 只在可选 Forge GORM 适配器中引入 |
+| MySQL Driver | go-sql-driver/mysql、gorm.io/driver/mysql | 只在显式选择 MySQL 时引入 |
 | Redis | redis/go-redis/v9 | 保留原生客户端 |
 | Validation | go-playground/validator/v10 | 业务校验仍归业务项目 |
 | Cron | robfig/cron/v3 | 显式时区 |

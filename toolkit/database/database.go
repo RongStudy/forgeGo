@@ -8,11 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/RongStudy/forgeGo/toolkit/internal/safeerr"
-	mysqlDriver "github.com/go-sql-driver/mysql"
-	mysql "gorm.io/driver/mysql"
-	"gorm.io/gorm"
-	gormlog "gorm.io/gorm/logger"
+	"github.com/RongStudy/forgeGo/internal/safeerr"
 )
 
 var (
@@ -20,11 +16,20 @@ var (
 	ErrDisabled = errors.New("database is disabled")
 	// ErrClosed means the database has been closed.
 	ErrClosed = errors.New("database is closed")
+	// ErrMissingOpener means no opener was supplied for an enabled database.
+	ErrMissingOpener = errors.New("database pool opener is required")
+	// ErrNilPool means the opener returned neither a pool nor an error.
+	ErrNilPool = errors.New("database opener returned a nil pool")
 )
 
-// Database owns its native GORM and database/sql pool. Do not copy it.
+// OpenFunc creates a new, exclusively owned pool, preferably without doing I/O.
+// It must honor ctx for any blocking work and must not retain it. Open takes
+// ownership of any non-nil pool returned, even on error. The opener controls
+// driver-specific DSN validation and physical connection timeouts.
+type OpenFunc func(ctx context.Context, cfg Config) (*sql.DB, error)
+
+// Database owns its native database/sql pool. Do not copy it.
 type Database struct {
-	raw      *gorm.DB
 	sql      *sql.DB
 	timeout  time.Duration
 	once     sync.Once
@@ -32,10 +37,9 @@ type Database struct {
 	closeErr error
 }
 
-// Open validates before creating a lazy pool and optionally performs a bounded
-// startup Ping. It never migrates schema and never logs SQL or parameters.
-func Open(ctx context.Context, cfg Config) (*Database, error) { return open(ctx, cfg, sql.Open) }
-func open(ctx context.Context, cfg Config, opener func(string, string) (*sql.DB, error)) (*Database, error) {
+// Open validates common settings, obtains an owned pool from the opener, and
+// optionally performs a bounded startup Ping. It never migrates schema.
+func Open(ctx context.Context, cfg Config, opener OpenFunc) (*Database, error) {
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
@@ -45,18 +49,24 @@ func open(ctx context.Context, cfg Config, opener func(string, string) (*sql.DB,
 	if e := cfg.Validate(); e != nil {
 		return nil, e
 	}
-	dsn, _ := mysqlDriver.ParseDSN(cfg.DSN)
-	timeout, _ := time.ParseDuration(cfg.ConnectTimeout)
-	// connect_timeout bounds only establishing a connection. Per-query read and
-	// write deadlines are deliberately not derived from it: long queries must be
-	// bounded by the caller's Context or explicit readTimeout/writeTimeout DSN
-	// parameters. An explicit DSN timeout parameter is respected.
-	if dsn.Timeout == 0 {
-		dsn.Timeout = timeout
+	if opener == nil {
+		return nil, ErrMissingOpener
 	}
-	sqldb, e := opener("mysql", dsn.FormatDSN())
+	timeout, _ := time.ParseDuration(cfg.ConnectTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	sqldb, e := opener(ctx, cfg)
+	if e == nil {
+		e = ctx.Err()
+	}
 	if e != nil {
-		return nil, safeerr.Wrap("open MySQL pool", e)
+		if sqldb != nil {
+			e = errors.Join(e, sqldb.Close())
+		}
+		return nil, safeerr.Wrap("open database pool", e)
+	}
+	if sqldb == nil {
+		return nil, ErrNilPool
 	}
 	lifetime, _ := time.ParseDuration(cfg.ConnMaxLifetime)
 	idle, _ := time.ParseDuration(cfg.ConnMaxIdleTime)
@@ -64,11 +74,7 @@ func open(ctx context.Context, cfg Config, opener func(string, string) (*sql.DB,
 	sqldb.SetMaxIdleConns(cfg.MaxIdleConns)
 	sqldb.SetConnMaxLifetime(lifetime)
 	sqldb.SetConnMaxIdleTime(idle)
-	raw, e := gorm.Open(mysql.New(mysql.Config{Conn: sqldb, SkipInitializeWithVersion: true}), &gorm.Config{DisableAutomaticPing: true, Logger: gormlog.Discard})
-	if e != nil {
-		return nil, safeerr.Wrap("initialize GORM", errors.Join(e, sqldb.Close()))
-	}
-	db := &Database{raw: raw, sql: sqldb, timeout: timeout}
+	db := &Database{sql: sqldb, timeout: timeout}
 	if cfg.PingOnStart {
 		if e := db.Ping(ctx); e != nil {
 			return nil, errors.Join(e, db.Close())
@@ -76,9 +82,6 @@ func open(ctx context.Context, cfg Config, opener func(string, string) (*sql.DB,
 	}
 	return db, nil
 }
-
-// GORM exposes the native object. Callers must not close the App-owned pool.
-func (d *Database) GORM() *gorm.DB { return d.raw }
 
 // SQLDB exposes the native pool while it is open.
 func (d *Database) SQLDB() (*sql.DB, error) {
@@ -95,11 +98,15 @@ func (d *Database) Ping(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, d.timeout)
 	defer cancel()
-	return safeerr.Wrap("ping MySQL", d.sql.PingContext(ctx))
+	e := d.sql.PingContext(ctx)
+	if e == nil {
+		e = ctx.Err()
+	}
+	return safeerr.Wrap("ping database", e)
 }
 
 // Close closes the native pool once and returns a stable, sanitized error.
 func (d *Database) Close() error {
-	d.once.Do(func() { d.closed.Store(true); d.closeErr = safeerr.Wrap("close MySQL", d.sql.Close()) })
+	d.once.Do(func() { d.closed.Store(true); d.closeErr = safeerr.Wrap("close database", d.sql.Close()) })
 	return d.closeErr
 }

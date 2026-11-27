@@ -84,6 +84,7 @@ Module Path 与 GitHub 仓库一致，保留 `RongStudy/forgeGo` 的大小写。
 - 日志支持 TRACE、DEBUG、INFO、WARN、ERROR 等级，并严格执行最低输出级别过滤。
 - 日志支持结构化输出、控制台/文件输出、按大小轮转、保留数量、保留时间和压缩。
 - 保留第三方库原生对象与扩展能力，不重复实现 ORM、Redis 命令或 HTTP 路由。
+- 数据库驱动和 ORM 由业务在装配时选择；Forge 核心不依赖驱动或 ORM。
 - 所有默认配置、错误信息、日志字段和项目结构尽可能标准化。
 
 ### 1.2 非目标
@@ -152,7 +153,9 @@ github.com/RongStudy/forgeGo/toolkit/database
 github.com/RongStudy/forgeGo/toolkit/redis
 github.com/RongStudy/forgeGo/forge
 github.com/RongStudy/forgeGo/forge/modules/gin
+github.com/RongStudy/forgeGo/forge/modules/database
 github.com/RongStudy/forgeGo/forge/modules/gorm
+github.com/RongStudy/forgeGo/forge/modules/gorm/mysql
 github.com/RongStudy/forgeGo/forge/modules/redis
 github.com/RongStudy/forgeGo/forge/modules/logger
 github.com/RongStudy/forgeGo/forge/dev
@@ -383,8 +386,8 @@ watcher.WatchDirs("configs/development")
 | Logger 文件名/轮转策略 | 默认需重启 | Writer 的文件句柄和轮转状态需要安全切换 |
 | HTTP 监听地址/端口 | 需重启 | 需要关闭并重建 listener |
 | Gin Mode | 需重启 | 应在路由和服务启动前确定 |
-| MySQL DSN/账号 | 默认需重启 | 重建连接池和处理旧连接生命周期需要显式切换 |
-| MySQL Pool 上限 | 可更新 | 可调用 GORM 底层 sql.DB 对应方法 |
+| 数据库 DSN/账号 | 需重启 | 重建连接池和处理旧连接生命周期需要显式切换 |
+| 数据库连接池参数 | 需重启 | 当前模块未实现数据库配置热更新 |
 | Redis 地址/账号 | 默认需重启 | 连接池/Client 的安全切换需要专门的 Provider 设计 |
 | Cron 表达式 | 可选支持 | 需停止旧任务并原子注册新任务 |
 | 业务开关/限流阈值 | 支持 | 使用不可变配置快照或原子值 |
@@ -521,7 +524,7 @@ go build -tags=dev ./...
 ### 9.2 主要验收场景
 
 - 只启用 Gin + Logger 时，不创建 MySQL/Redis 连接。
-- 注册 MySQL 模块但配置关闭时，不连接数据库。
+- 注册数据库模块但配置关闭时，不调用 opener；启用通用 SQL 或 GORM 时按装配选择驱动。
 - 配置声明 Redis 开启但未注册 Redis 模块时，启动明确失败。
 - 配置 TOML 有未知字段时，报出文件和字段路径。
 - development 覆盖 base 的同名键；环境变量覆盖文件值。

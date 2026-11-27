@@ -89,7 +89,7 @@
 
 ### Phase 3：Toolkit Database 和 Redis
 
-- Database：GORM、MySQL Driver、连接池、Ping、原生对象、Close。
+- Database：通用 `database/sql` 连接池、Ping、原生对象、Close；驱动和 ORM 由业务显式选择，MySQL 保留为可选适配器。
 - Redis：go-redis 单节点、连接池、Ping、原生对象、Close。
 - disabled 时不得连接。
 - 不默认运行 schema migration。
@@ -114,7 +114,7 @@
 
 1. Logger Module。
 2. Gin Module。
-3. GORM Module。
+3. SQL 及 GORM Module。
 4. Redis Module。
 
 每个 Module 都应：
@@ -128,7 +128,7 @@
 
 Gin Module 使用 `http.Server` 管理服务生命周期，必须支持 ReadHeaderTimeout、ReadTimeout、WriteTimeout、IdleTimeout 和优雅关闭。
 
-验收：minimal、web-only、web+mysql、web+redis、full 示例均能编译/测试。
+验收：minimal、web-only、web+mysql、web+sqlite、web+redis、full 示例均能编译/测试。
 
 ### Phase 6：开发期热加载
 

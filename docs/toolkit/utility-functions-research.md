@@ -11,7 +11,7 @@
 ## 2. Phase 0：现有工程审查
 
 - 根模块 `github.com/RongStudy/forgeGo`：`go 1.26.0`、`toolchain go1.26.11`，实际 `go version go1.26.11 darwin/arm64`。`go env GOWORK` 无活动 workspace；仅一个 `go.mod`。检索 `toolkit/`、`forge/`、`examples/` 共 69 个 Go 文件（含测试）。未发现现成的公共 `collection`、Set、pointer、number 或泛用 helper 包。
-- 现有 Toolkit：`config`（TOML、环境变量绑定、校验、快照、合并）、`logger`（日志、脱敏、轮转）、`database`、`redis`、`logcontext`；`toolkit/internal/safeerr` 为内部脱敏错误封装。Forge Core/Adapter 负责生命周期、配置重载、HTTP 等；不是工具库的依赖。
+- 现有 Toolkit：`config`（TOML、环境变量绑定、校验、快照、合并）、`logger`（日志、脱敏、轮转）、`database`、`redis`、`logcontext`；`internal/safeerr` 为仓库内部脱敏错误封装。Forge Core/Adapter 负责生命周期、配置重载、HTTP 等；不是工具库的依赖。
 - 根 `go.mod` 直接依赖：Gin `v1.12.0`、TOML `v2.2.4`、Zap `v1.27.0`、GORM `v1.25.12`、GORM MySQL `v1.5.7`、go-sql-driver/mysql `v1.7.0`、go-redis `v9.7.3`、fsnotify `v1.9.0`（仅 dev watcher 使用），以及测试用 miniredis `v2.34.0`、goleak `v1.3.0`。Gin 带入 `go-playground/validator/v10 v10.30.1`；可沿用 Gin 的绑定/验证入口，不应让基础集合包依赖 Gin/validator。根模块当前不依赖 `samber/lo` 或 `golang-set`。
 
 | 发现 | 证据 | 取舍 |
@@ -21,7 +21,7 @@
 | 配置深拷贝、递归合并和比较 | [`config.clone/merge`](../../toolkit/config/merge.go#L17) 处理 TOML 规范值、来源跟踪和覆盖；[`ReloadConfig`](../../forge/config_watch_dev.go#L35) 已用 `maps.Clone`，复杂 Section 用 `reflect.DeepEqual` | 深快照与浅 `maps.Clone` 不等价，不移入通用包。对类型明确的普通容器用标准库比较。 |
 | 敏感键判定和递归遮蔽有两处相似实现 | [`config.sensitiveName`](../../toolkit/config/snapshot.go#L116)、[`logger.sensitive/redact`](../../toolkit/logger/logger.go#L284) | 有策略差异：配置支持路径规则且规范化时处理点号；日志处理 Zap 对象和 JSON 归一化。不是可直接合并的通用映射函数。 |
 | 多处用 map 做局部成员集/索引 | [`config.applyEnv`](../../toolkit/config/env.go#L14)、[`forge.resolve`](../../forge/registry.go#L69)、[`watcher.targets`](../../forge/dev/watcher.go) | 有成员判断需求，未见必须统一零值、集合代数或并发行为的复用证据；保留 `map[K]struct{}` 或现有 bool map。 |
-| 默认值、校验、关联 ID 和错误处理已有边界 | [`config.applyEnv`](../../toolkit/config/env.go#L14) 与 [`assembleConfig`](../../forge/config.go#L43) 使用 `LookupEnv` 但语义不同；[Redis 配置](../../toolkit/redis/config.go)、[Gin 请求 ID/CORS](../../forge/modules/gin/middleware.go)、[logcontext](../../toolkit/logcontext/context.go)、[safeerr](../../toolkit/internal/safeerr/error.go) | 不抽取跨模块“默认环境/校验/上下文/错误”杂项包；保留环境与密钥策略，普通操作用 `os`、`strconv`、`context`、`errors` 等。 |
+| 默认值、校验、关联 ID 和错误处理已有边界 | [`config.applyEnv`](../../toolkit/config/env.go#L14) 与 [`assembleConfig`](../../forge/config.go#L43) 使用 `LookupEnv` 但语义不同；[Redis 配置](../../toolkit/redis/config.go)、[Gin 请求 ID/CORS](../../forge/modules/gin/middleware.go)、[logcontext](../../toolkit/logcontext/context.go)、[safeerr](../../internal/safeerr/error.go) | 不抽取跨模块“默认环境/校验/上下文/错误”杂项包；保留环境与密钥策略，普通操作用 `os`、`strconv`、`context`、`errors` 等。 |
 
 其他低收益重复包括 DB/Redis/HTTP 中的时长解析（非法、零值、默认和超时策略不同）、若干局部 `sort`/`slices` 调用，以及模块注册、配置来源等场景的建表/去重循环。不将这些视作已有公共函数，也不借此重写仓库。
 

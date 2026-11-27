@@ -26,5 +26,5 @@ export FORGE_TEST_REDIS_ADDR="127.0.0.1:$redis_port"
 go version
 make check
 go mod verify
-go test -tags= -count=1 -race -v -run 'Test(MySQLIntegration|RedisIntegration|ExampleProfiles)$' ./toolkit/database ./toolkit/redis ./examples/internal/demo
-echo 'PASS: full matrix plus real MySQL and Redis integration; test services will be removed'
+go test -tags= -count=1 -race -v -run 'Test(MySQLIntegration|RedisIntegration|ExampleProfiles|SQLiteExample)$' ./forge/modules/gorm/mysql ./toolkit/redis ./examples/internal/demo ./examples/web-sqlite/cmd/server
+echo 'PASS: full matrix plus real MySQL, Redis, and SQLite integration; test services will be removed'

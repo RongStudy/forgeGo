@@ -46,3 +46,7 @@ Phase 7 防御性依赖检查后，固定 Gin 1.12.0、go-redis 9.7.3、quic-go 
 及其解析后的 x/text 0.42.0；这些更新不改变根 Go 1.26.0 / toolchain 1.26.11。
 Air 1.67.4 (GPL-3.0) 和 CompileDaemon 1.4.0 (MIT) 只由样例的 `go run module@version`
 调用，不链接到应用、不加入根 Module、也不复制到发布镜像，不需要 Fork。
+
+## 数据库解耦：SQLite 示例和测试
+
+`github.com/ncruces/go-sqlite3` 和 `github.com/ncruces/go-sqlite3/gormlite` 锁定 `v0.24.0`（均为 Go 1.23.0、MIT，`gormlite` 与项目现有 GORM `v1.25.12` 匹配）。示例通过 WASM 和 wazero 在不使用 CGO 的情况下运行真实 SQLite；这两个包及其传递依赖只进入 SQLite 示例和对应测试，不进入 Forge Core 或通用数据库包的生产依赖图。

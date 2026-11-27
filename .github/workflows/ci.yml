@@ -36,7 +36,7 @@ jobs:
         with:
           go-version: '1.26.11'
           cache: true
-      - name: Verify actual MySQL and Redis lifecycle
+      - name: Verify actual MySQL, Redis, and SQLite lifecycle
         env:
           GOTOOLCHAIN: local
         run: sh scripts/integration.sh

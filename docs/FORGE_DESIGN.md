@@ -80,7 +80,7 @@ import (
     "github.com/RongStudy/forgeGo/forge"
     ginmodule "github.com/RongStudy/forgeGo/forge/modules/gin"
     logmodule "github.com/RongStudy/forgeGo/forge/modules/logger"
-    gormmodule "github.com/RongStudy/forgeGo/forge/modules/gorm"
+    mysqlmodule "github.com/RongStudy/forgeGo/forge/modules/gorm/mysql"
     redismodule "github.com/RongStudy/forgeGo/forge/modules/redis"
 
     "my-service/internal/router"
@@ -92,7 +92,7 @@ func main() {
         forge.WithEnvironmentFromEnv("FORGE_ENV"),
         forge.WithModules(
             logmodule.New(),
-            gormmodule.New(),
+            mysqlmodule.New(), // 示例选择 MySQL；Forge 不指定数据库
             redismodule.New(),
             ginmodule.New(),
         ),
@@ -176,8 +176,9 @@ forge/
 │   │   └── middleware/
 │   ├── logger/
 │   │   └── module.go
+│   ├── database/                  # 不依赖驱动和 ORM
 │   ├── gorm/
-│   │   └── module.go
+│   │   └── mysql/                 # 可选的 MySQL 适配器
 │   ├── redis/
 │   │   └── module.go
 │   ├── cron/
@@ -412,12 +413,10 @@ Logger Module 负责读取 `logger.toml`，创建 Toolkit Logger，将它注册�
 
 职责：
 
-- 读取 `database.toml`。
-- 若 enabled=false，跳过 Toolkit Database.Open。
-- 若 enabled=true，创建 Toolkit Database 并 Ping（按配置）。
-- 在 App Container 暴露 `*gorm.DB` 和底层 `*sql.DB`。
-- 提供 readiness health check。
-- Stop 时 Close 底层 SQL DB。
+- `forge/modules/database` 接收业务提供的 opener，管理底层 `*sql.DB`。`forge/modules/gorm` 可再接收显式方言，并绑定到同一个池，暴露 `*gorm.DB` 和 `*sql.DB`。
+- 两种选项都管理 `[database]`；每个 App 只注册其中一种。`enabled=false` 不调用 opener。DSN 不是驱动选择器，具体驱动和方言只由程序装配决定。
+- 两种选项都支持启动 Ping、readiness、失败回滚和 Stop 时关闭池。MySQL 通过独立包 `forge/modules/gorm/mysql` 选择；Forge Core 不导入其中任何适配器。
+- 不用 `database/sql` 的客户端可通过业务自定义 Module 接入。
 
 Forge 不负责自动迁移业务表。迁移脚本和执行策略由业务项目维护。
 

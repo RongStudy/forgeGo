@@ -1,4 +1,4 @@
-// Package database manages an explicit GORM/MySQL connection pool.
+// Package database manages database/sql pools without choosing a driver or ORM.
 package database
 
 import (
@@ -6,13 +6,11 @@ import (
 	"time"
 
 	"github.com/RongStudy/forgeGo/toolkit/config"
-	mysqlDriver "github.com/go-sql-driver/mysql"
 )
 
-// Config uses DSN authentication only; connection fields are not duplicated.
+// Config contains common pool settings. The opener interprets DSN, if used.
 type Config struct {
 	Enabled         bool   `toml:"enabled"`
-	Driver          string `toml:"driver"`
 	DSN             string `toml:"dsn"`
 	MaxIdleConns    int    `toml:"max_idle_conns"`
 	MaxOpenConns    int    `toml:"max_open_conns"`
@@ -22,26 +20,17 @@ type Config struct {
 	PingOnStart     bool   `toml:"ping_on_start"`
 }
 
-// DefaultConfig returns a disabled MySQL pool with bounded connection time.
+// DefaultConfig returns defaults for a pool that is disabled until opted in.
 func DefaultConfig() Config {
-	return Config{Driver: "mysql", MaxIdleConns: 10, MaxOpenConns: 100, ConnMaxLifetime: "1h", ConnMaxIdleTime: "10m", ConnectTimeout: "5s", PingOnStart: true}
+	return Config{MaxIdleConns: 10, MaxOpenConns: 100, ConnMaxLifetime: "1h", ConnMaxIdleTime: "10m", ConnectTimeout: "5s", PingOnStart: true}
 }
 
-// Validate verifies syntax and pool bounds without establishing a connection.
+// Validate verifies the common timeouts and pool bounds without opening a pool.
 func (c Config) Validate() error {
 	if !c.Enabled {
 		return nil
 	}
 	bad := func(f, r string) error { return &config.FieldError{Field: f, Reason: r} }
-	if c.Driver != "mysql" {
-		return bad("driver", "only mysql is supported")
-	}
-	if c.DSN == "" {
-		return bad("dsn", "is required")
-	}
-	if _, e := mysqlDriver.ParseDSN(c.DSN); e != nil {
-		return bad("dsn", "must be a valid MySQL DSN")
-	}
 	if c.MaxOpenConns < 1 || c.MaxIdleConns < 0 || c.MaxIdleConns > c.MaxOpenConns {
 		return bad("max_open_conns", "pool limits must be positive and idle must not exceed open")
 	}

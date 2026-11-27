@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/RongStudy/forgeGo/toolkit/internal/safeerr"
+	"github.com/RongStudy/forgeGo/internal/safeerr"
 	native "github.com/redis/go-redis/v9"
 )
 

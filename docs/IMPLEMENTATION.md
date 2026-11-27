@@ -174,3 +174,10 @@ Config 含 **19 个 Test 函数**（其中含表驱动子测试）与 **1 个可
 - Go 1.26.11 在 macOS/arm64 和 Colima Linux/arm64 上均通过 `make check`。本机通过 HTTP 专项重复 race 测试、`go mod verify` 和 `go mod tidy -diff`。SSE parser 在仓库外执行三秒 fuzz，未发现失败语料。
 - 真实 MySQL 8.4、Redis 7.4、五种现有示例、HTTP/SIGTERM、CompileDaemon、Air 和生产 Docker 镜像均通过本地验证。HTTP Client、resilience 和 Forge HTTP `dev` 测试成功交叉编译到 Windows/amd64。
 - 发布验证仍需 Windows 实机、Go 1.26.0 独立工具链以及远端 GitHub Actions。
+
+## 数据库驱动与 ORM 解耦（2026-11-27）
+
+- `toolkit/database` 专管 `database/sql` 池；Forge 提供可注入 opener 的纯 SQL 模块和可注入方言的 GORM 模块。MySQL 留在独立的可选包，按 [迁移说明](QUICKSTART.md#选择数据库) 更新旧构造函数和 TOML。
+- 本机 `go1.26.11 darwin/arm64` 通过 `make integration`（包含全仓默认/dev vet、测试、race、构建、依赖审计和 `go mod verify`）。真实 MySQL 8.4、Redis 7.4、SQLite 及示例组合均通过；无外部依赖的故障注入覆盖禁用、超时、脱敏和失败回滚。
+- `go mod tidy -diff`、继承 `GOFLAGS=-tags=dev` 的构建审计与 `scripts/smoke.sh` 通过。SQLite 示例的 `CGO_ENABLED=0` 生产二进制单独通过实际 HTTP readiness 与 SIGTERM 检查，且未链接 MySQL。
+- 使用临时独立业务 Go Module 和 PostgreSQL 17 容器，在 race 下验证纯 SQL 与 GORM 两条路径的查询、就绪、连接关闭，以及 GORM 事务；没有把 PostgreSQL 驱动加入本仓库依赖或 CI。以上是本地测试结果。
