@@ -1,0 +1,5 @@
+[logger]
+enabled = true
+format = "json"
+output = "stdout"
+min_level = "info"

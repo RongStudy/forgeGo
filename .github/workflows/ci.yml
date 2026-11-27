@@ -1,0 +1,55 @@
+name: Go
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Verify toolchain, formatting, tests, and production/development builds
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          go mod verify
+          go mod tidy -diff
+          make check
+          GOFLAGS=-tags=dev make audit-builds
+      - name: Verify HTTP health and SIGTERM on the example binary
+        run: sh scripts/smoke.sh
+      - name: Verify copied business module and external development reload
+        run: sh scripts/smoke-air.sh
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: true
+      - name: Verify actual MySQL and Redis lifecycle
+        env:
+          GOTOOLCHAIN: local
+        run: sh scripts/integration.sh
+      - name: Build and run the production Docker example
+        run: sh scripts/smoke-docker.sh
+  windows-rotation:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+      - name: Verify rotating log ownership and gzip cleanup on Windows
+        env:
+          GOTOOLCHAIN: local
+        run: go test -count=1 ./toolkit/logger/...

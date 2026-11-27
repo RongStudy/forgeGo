@@ -1,0 +1,4 @@
+[redis]
+enabled = true
+addr = "127.0.0.1:6379"
+ping_on_start = true

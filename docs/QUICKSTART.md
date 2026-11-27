@@ -1,0 +1,54 @@
+# Forge App 快速开始
+
+## 应用装配
+
+从 [`examples/web-only/cmd/server`](../examples/web-only/cmd/server) 复制可编译的业务入口，
+保留两个 `watch_*.go` 构建文件。导入根模块的 `forge`、`forge/modules/gin` 与 `forge/modules/logger`。
+业务项目不需要导入数据库和 Redis 适配器，除非它确实使用它们。
+
+1. 在 main 创建 `ginmodule.New(ginmodule.WithRoutes(register))`，回调接收 `*forge.App` 与 `*gin.Engine`。
+2. `forge.NewContext(ctx, forge.WithConfigDir("configs"), forge.WithModules(logmodule.New(), server))`
+   加载并校验配置，**不创建连接、不绑定 listener**。
+3. `app.RunContext(ctx)` 执行 Init → Start 并等待 SIGINT/SIGTERM、取消或关键服务失败。
+   Init/Start 失败会逆序回滚；正常退出先停止 watcher/HTTP，再关闭连接和日志。
+4. 在业务 main 检查返回错误并决定退出码，不在库回调里调用 `os.Exit`。
+
+启动诊断在生命周期锁外同步输出。日志输出阻塞时，`Shutdown` 仍可开始关停；
+`RunContext` 收到取消、退出信号或关键服务失败后也会清理资源并关闭 `app.Done()`，
+但调用本身要等当前启动通知返回。
+
+使用 `forge.WithEnvironment(config.Test)` 可在测试中显式固定环境；未指定时读取 `FORGE_ENV`。
+仅 dev 构建在变量没有设置时默认 development。production 不默认读取任何开发文件。
+
+## 配置示例和原生对象
+
+`configs/base/` 内可分别编写 `[app]`、`[logger]`、`[server]`、`[database]`、`[redis]` 的一域一文件配置；
+同名 `development/`、`test/` 或 `production/` 只覆盖需要改变的键。
+[web-only 配置](../examples/web-only/configs) 展示开发和生产隔离。
+未注册模块不要放入对应领域配置；若保留禁用占位，只写 `enabled=false`。
+
+| 包 | 原生访问 | 常用环境覆盖 |
+|---|---|---|
+| `forge/modules/logger` | `logger.Get(app)`，随后 `.Raw()` 获取 Zap | `FORGE_LOGGER_MIN_LEVEL`、`FORGE_LOGGER_OUTPUT`、`FORGE_LOGGER_FILENAME` |
+| `forge/modules/gin` | `gin.Get(app)` 返回 `*gin.Engine` | `FORGE_SERVER_ADDR`；进程级 `GIN_MODE` 与显式 `server.mode` 匹配 |
+| `forge/modules/gorm` | `gorm.Get(app)` / `gorm.SQLDB(app)` | `FORGE_DATABASE_DSN`、`FORGE_DATABASE_MAX_OPEN_CONNS` |
+| `forge/modules/redis` | `redis.Get(app)` 返回 `redis.UniversalClient` | `FORGE_REDIS_ADDR`、`FORGE_REDIS_USERNAME`、`FORGE_REDIS_PASSWORD` |
+
+在 Init 或路由注册回调中取得已完成初始化的依赖；若是自定义模块，声明 `DependsOn`。
+不要在 `New` 后、`Start` 前假设资源存在。遇到未注册/关闭的模块，处理明确的错误，
+不要在应用中另设全局 App。原生资源由 App 管理，业务代码不得自行 Close。
+数据库原生请求使用 `db.WithContext(c.Request.Context())`，Redis 使用同一请求 Context。
+
+## HTTP、诊断和热加载
+
+- `/health/live` 反映进程状态；`/health/ready` 汇总启用的必要依赖，关键服务报告失败或应用开始停机后立即取消就绪。可覆写路径或设为空禁用。
+- 默认包含 Recovery、请求 ID 和安全访问日志；CORS 显式启用。只从配置的代理信任转发信息。
+- 禁用 Gin 的自动尾斜杠重定向：未匹配路径走正常中间件，需要重定向时请显式注册路由。
+- 使用 `WithMiddleware` 自定义顺序或替换链；用 `WithShutdownHook` 处理 WebSocket 等被劫持连接。
+  hook 在停止接受新连接后与普通请求排空并行执行，必须遵守停机 Context。
+- Gin Mode 是上游进程全局设置。配置值非空时必须与进程设置匹配；Forge 不会在每个 App 修改全局模式。
+- 开发 watcher 通过 `dev.Enable(app, opts)` 在 Start 前明确注册，由 App 持有并关闭。
+  默认监听初始配置文件所在目录；可用 `Files`、`Dirs`、`Recursive`、`Debounce` 明确控制范围。
+- 默认只允许 logger minimum level 热更新；明确注册为动态的业务 Section 可通过新快照读取。
+  模块可以实现 `config.ReloadParticipant`。地址、数据库凭据、输出文件和模块启停需要重启。
+- 不将数据库原始错误、请求内容、配置真实值或 panic 堆栈返回客户端。

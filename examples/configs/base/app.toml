@@ -1,0 +1,5 @@
+[app]
+name = "forge-example"
+version = "0.1.0"
+shutdown_timeout = "15s"
+health_timeout = "2s"

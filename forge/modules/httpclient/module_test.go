@@ -1,0 +1,165 @@
+package httpclient
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/RongStudy/forgeGo/forge"
+	"github.com/RongStudy/forgeGo/toolkit/config"
+	hc "github.com/RongStudy/forgeGo/toolkit/httpclient"
+)
+
+func writeConfig(t *testing.T, root, name, body string) {
+	t.Helper()
+	p := filepath.Join(root, name)
+	if e := os.MkdirAll(filepath.Dir(p), 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(p, []byte(body), 0600); e != nil {
+		t.Fatal(e)
+	}
+}
+
+type moduleTransport func(*http.Request) (*http.Response, error)
+
+func (f moduleTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestModuleDiscoversServicesAndAppliesLayerPrecedence(t *testing.T) {
+	root := t.TempDir()
+	writeConfig(t, root, "base/httpclient.toml", "[httpclient]\nenabled=true\n[httpclient.defaults]\ntimeout='10s'\n[httpclient.headers]\nX-Example=['public']\n[httpclient.retry]\nenabled=true\n")
+	writeConfig(t, root, "base/services/payment.toml", "base_url='https://pay.example/v1/'\ntimeout='5s'\ncredential_binding='pay'\n[headers]\n'x-example'=['service']\n[retry]\nstatuses=[]\n")
+	writeConfig(t, root, "base/services/ai.toml", "base_url='https://ai.example/'\ntimeout='60s'\n[retry]\nenabled=false\n")
+	writeConfig(t, root, "production/httpclient.toml", "[httpclient.defaults]\ntimeout='8s'\n")
+	writeConfig(t, root, "production/services/payment.toml", "timeout='4s'\n[headers]\nX-EXAMPLE=[]\n")
+	writeConfig(t, root, "development/services/bad.toml", "!!!invalid-in-unselected-env!!!")
+	t.Setenv("FORGE_HTTPCLIENT_TIMEOUT", "3s")
+	t.Setenv("PAYMENT_TIMEOUT", "2s")
+	var hit int
+	mod := New(WithCredentialBinding("pay", CredentialBinding{AllowedOrigins: []string{"https://pay.example"}, Authenticator: hc.Bearer(func(context.Context) (string, error) { return "fixture", nil })}),
+		WithClientOptions("payment", hc.WithRoundTripper(moduleTransport(func(r *http.Request) (*http.Response, error) {
+			hit++
+			if r.URL.Path != "/v1/items" || r.Header.Get("X-Example") != "" || r.Header.Get("Authorization") != "Bearer fixture" {
+				t.Errorf("unexpected effective request: %s %v", r.URL, r.Header)
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+		}))))
+	app, e := forge.New(forge.WithConfigDir(root), forge.WithEnvironment(config.Production), forge.WithModules(mod),
+		forge.WithBindings(config.EnvBinding{Name: "PAYMENT_TIMEOUT", Key: "httpclient.services.payment.timeout"}),
+		forge.WithOverrides(map[string]any{"httpclient": map[string]any{"services": map[string]any{"payment": map[string]any{"timeout": "1s"}}}}))
+	if e != nil {
+		t.Fatal(e)
+	}
+	var cfg moduleConfig
+	if e = app.Config().Decode("httpclient", &cfg); e != nil {
+		t.Fatal(e)
+	}
+	if *cfg.Services["payment"].Timeout != "1s" || *cfg.Services["ai"].Timeout != "3s" || *cfg.Services["ai"].Retry.Enabled || cfg.Services["payment"].Retry.Statuses == nil || len(cfg.Services["payment"].Retry.Statuses) != 0 {
+		t.Fatalf("unexpected effective config")
+	}
+	if cfg.Services["ai"].CredentialBinding != nil || app.Config().Source("httpclient.services.payment.headers.X-Example") != filepath.Join(root, "production/services/payment.toml") {
+		t.Fatal("identity or source did not isolate")
+	}
+	if e = app.Start(t.Context()); e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = app.Shutdown(ctx)
+	})
+	reg, e := RegistryFrom(app)
+	if e != nil || !reflect.DeepEqual(reg.Names(), []string{"ai", "default", "payment"}) || hit != 0 {
+		t.Fatalf("registry/probe: %v %d", e, hit)
+	}
+	pay, e := Get(app, "payment")
+	if e != nil {
+		t.Fatal(e)
+	}
+	req, e := pay.NewRequest(t.Context(), http.MethodGet, "items")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if body, _, e := pay.DoText(req); e != nil || hit != 1 || body != "ok" {
+		t.Fatalf("payment: %q %d %v", body, hit, e)
+	}
+	if _, e := Get(app, "unregistered"); !errors.Is(e, hc.ErrClientNotFound) {
+		t.Fatal(e)
+	}
+}
+
+func TestHeaderEnvironmentBindingsRejectCaseAliases(t *testing.T) {
+	root := t.TempDir()
+	writeConfig(t, root, "base/httpclient.toml", "[httpclient]\nenabled=true")
+	writeConfig(t, root, "base/services/payment.toml", "base_url='https://pay.example/'")
+	t.Setenv("FORGE_REVIEW_FIRST_HEADER", `["first"]`)
+	t.Setenv("FORGE_REVIEW_SECOND_HEADER", `["second"]`)
+	for _, prefix := range []string{"httpclient.headers.", "httpclient.services.payment.headers."} {
+		t.Run(prefix, func(t *testing.T) {
+			_, err := forge.New(forge.WithConfigDir(root), forge.WithEnvironment(config.Test), forge.WithModules(New()),
+				forge.WithBindings(config.EnvBinding{Name: "FORGE_REVIEW_FIRST_HEADER", Key: prefix + "X-Demo"},
+					config.EnvBinding{Name: "FORGE_REVIEW_SECOND_HEADER", Key: prefix + "x-demo"}))
+			if !errors.Is(err, config.ErrSchema) {
+				t.Fatalf("duplicate logical header binding: %v", err)
+			}
+		})
+	}
+	app, err := forge.New(forge.WithConfigDir(root), forge.WithEnvironment(config.Test), forge.WithModules(New()),
+		forge.WithBindings(config.EnvBinding{Name: "FORGE_REVIEW_FIRST_HEADER", Key: "httpclient.headers.X-Demo"},
+			config.EnvBinding{Name: "FORGE_REVIEW_SECOND_HEADER", Key: "httpclient.services.payment.headers.x-demo"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, ok := app.Config().Value("httpclient.services.payment.headers.X-Demo")
+	if !ok || !reflect.DeepEqual(v, []any{"second"}) {
+		t.Fatalf("service binding did not override the public header: %#v", v)
+	}
+}
+
+func TestModuleRejectsConfigAndDoesNotPublishPartialRegistry(t *testing.T) {
+	for _, item := range []struct {
+		path, body string
+		want       error
+	}{
+		{"base/services/Invalid.toml", "", config.ErrSource},
+		{"base/services/ai.TOML", "", config.ErrSource},
+		{"base/services/payment.toml", "base_url='https://pay.example/'\nsecret_value='do-not-log'", config.ErrUnknownField},
+		{"base/services/payment.toml", "base_url='https://pay.example/'\ntimeout='do-not-log'", config.ErrValidation},
+		{"base/services/default.toml", "", config.ErrSource},
+		{"base/httpclient.toml", "[httpclient]\nenabled=true\n[httpclient.services.pay]\nbase_url='https://pay.example/'", config.ErrUnknownField},
+	} {
+		t.Run(item.path, func(t *testing.T) {
+			root := t.TempDir()
+			writeConfig(t, root, "base/httpclient.toml", "[httpclient]\nenabled=true")
+			writeConfig(t, root, item.path, item.body)
+			_, e := forge.New(forge.WithConfigDir(root), forge.WithEnvironment(config.Test), forge.WithModules(New()))
+			if !errors.Is(e, item.want) || strings.Contains(e.Error(), "do-not-log") {
+				t.Fatalf("want %v safely, got %v", item.want, e)
+			}
+		})
+	}
+	root := t.TempDir()
+	writeConfig(t, root, "base/httpclient.toml", "[httpclient]\nenabled=true")
+	writeConfig(t, root, "base/services/aa.toml", "base_url='https://aa.example/'")
+	writeConfig(t, root, "base/services/zz.toml", "base_url='https://zz.example/'\ncredential_binding='missing'")
+	if _, e := forge.New(forge.WithConfigDir(root), forge.WithEnvironment(config.Test)); !errors.Is(e, forge.ErrModuleNotRegistered) {
+		t.Fatalf("missing module: %v", e)
+	}
+	app, e := forge.New(forge.WithConfigDir(root), forge.WithEnvironment(config.Test), forge.WithModules(New()))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = app.Start(t.Context()); e == nil || !strings.Contains(e.Error(), "zz.toml") || !strings.Contains(e.Error(), "credential_binding") {
+		t.Fatalf("missing binding: %v", e)
+	}
+	if _, e := RegistryFrom(app); !errors.Is(e, forge.ErrResourceUnavailable) {
+		t.Fatalf("published partial registry: %v", e)
+	}
+}

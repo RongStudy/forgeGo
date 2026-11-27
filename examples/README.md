@@ -1,0 +1,42 @@
+# 示例与部署
+
+全部命令是**业务应用示例**，不是 Forge CLI。根目录执行（使用 Go 1.26.11）：
+
+| 示例 | 命令 |
+|---|---|
+| minimal（只注册 Logger） | `FORGE_ENV=production go run ./examples/minimal/cmd/server -config examples/configs` |
+| web-only | `cd examples/web-only` 后 `make run` |
+| web+MySQL | 设置 `FORGE_DATABASE_DSN` 后 `FORGE_ENV=production go run ./examples/web-mysql/cmd/server -config examples/web-mysql/configs` |
+| web+Redis | 设置 `FORGE_REDIS_ADDR` 后 `FORGE_ENV=production go run ./examples/web-redis/cmd/server -config examples/web-redis/configs` |
+| full | 设置上面两个连接变量后 `FORGE_ENV=production go run ./examples/full/cmd/server -config examples/full/configs` |
+
+样例 Web 默认 `127.0.0.1:8080`；可通过 `FORGE_SERVER_ADDR` 改变。临时测试服务用
+`make integration` 自动创建，不向生产环境连接。各样例不运行 migration。
+
+## 开发工作流
+
+`cd examples/web-only && make dev`：固定版本 CompileDaemon 处理 Go 源码编译重启，
+只在编译成功后关闭旧进程；编译失败不打断当前服务。`make dev-air` 是可选的 Air 入口，
+`.air.toml` 排除临时目录和测试文件；Air 失败时可能重启上一次成功构建的二进制，不能保证原进程不断开。
+两个工具都不在 Forge 运行时依赖图中。
+配置变化由 dev-tag watcher 处理，不触发源码构建；保存有效的 Logger level 即可热更新。
+不使用 Air 时，可运行 `GIN_MODE=debug FORGE_ENV=development go run -tags=dev ./cmd/server`。
+`make build` 生成示例业务 `bin/server`，不带 dev tag。
+
+## Docker（仅生产业务应用）
+
+```bash
+# 在仓库根目录；Docker Engine 与本地 Go 1.26.11 就绪。
+sh scripts/docker-example.sh forge-web-example:local
+docker run --rm -p 127.0.0.1:8080:8080 forge-web-example:local
+```
+
+脚本使用实际工具链交叉编译 `CGO_ENABLED=0` Linux 应用，为本地 Docker 的 amd64/arm64
+构造临时上下文，只复制二进制、base 和 production TOML，以及许可文件。Dockerfile 使用 `scratch`、
+非 root UID 和 exec 形式入口，不复制 Go 工具链、Air、dev config 或 Forge 可执行程序。
+生产构建入口覆盖继承的 `-tags`，Docker 脚本会检查最终暂存的二进制再打包。
+镜像在 `/app/LICENSE` 提供项目许可证，在 `/app/licenses/` 提供 Go 工具链和生产二进制依赖的许可及随附通知。
+此 Web 样例只对外提供 HTTP；应用若依赖证书、named timezones 或系统工具，需显式构建
+包含 CA 证书/时区的运行镜像，或提供对应文件。部署时挂载必要生产配置，密钥变量由部署系统注入。
+
+`sh scripts/smoke-docker.sh` 测试实际构建、HTTP 和 SIGTERM，再清理它创建的测试容器和镜像标签。

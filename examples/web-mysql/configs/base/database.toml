@@ -1,0 +1,5 @@
+[database]
+enabled = true
+driver = "mysql"
+ping_on_start = true
+# Set FORGE_DATABASE_DSN; do not store credentials here.

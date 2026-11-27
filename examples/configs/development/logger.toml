@@ -1,0 +1,3 @@
+[logger]
+format = "console"
+min_level = "debug"

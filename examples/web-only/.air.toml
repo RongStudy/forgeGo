@@ -1,0 +1,21 @@
+# Optional Air workflow via make dev-air. Air watches Go only; Forge watches TOML.
+# To keep the exact current process on compiler failure, use make dev instead.
+root = "."
+tmp_dir = "tmp"
+
+[build]
+cmd = "go build -tags=dev -o ./tmp/server-next ./cmd/server && mv ./tmp/server-next ./tmp/server"
+entrypoint = ["./tmp/server"]
+include_ext = ["go"]
+exclude_dir = [".git", "tmp", "bin", "vendor", "logs", "coverage", "node_modules"]
+exclude_regex = ['_test\.go$', '\.swp$', '~$']
+delay = 500
+stop_on_error = false
+send_interrupt = true
+kill_delay = 16000
+
+[log]
+time = true
+
+[misc]
+clean_on_exit = true

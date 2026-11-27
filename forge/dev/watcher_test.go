@@ -1,0 +1,223 @@
+//go:build dev
+
+package dev_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/RongStudy/forgeGo/forge/dev"
+
+	"go.uber.org/goleak"
+)
+
+func write(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+func replacement(t *testing.T, path, text string) {
+	t.Helper()
+	tmp := path + ".tmp"
+	write(t, tmp, text)
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+}
+func await(t *testing.T, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(4 * time.Second):
+		t.Fatal("watch callback not received")
+	}
+}
+func quiet(t *testing.T, ch <-chan struct{}, duration time.Duration) {
+	t.Helper()
+	select {
+	case <-ch:
+		t.Fatal("unexpected reload")
+	case <-time.After(duration):
+	}
+}
+
+func TestFileAtomicReplaceFilteringAndDebounce(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "logger.toml")
+	write(t, path, "old")
+	calls := make(chan struct{}, 10)
+	w, e := dev.Watch(context.Background(), dev.WatchOptions{Files: []string{path}, Debounce: 80 * time.Millisecond}, func(context.Context) error { calls <- struct{}{}; return nil })
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	write(t, filepath.Join(root, "other.toml"), "ignored")
+	write(t, path+".swp", "ignored")
+	if e := os.Chmod(path, 0640); e != nil {
+		t.Fatal(e)
+	}
+	quiet(t, calls, 160*time.Millisecond)
+	for range 5 {
+		replacement(t, path, "new")
+	}
+	await(t, calls)
+	quiet(t, calls, 200*time.Millisecond)
+	replacement(t, path, "again")
+	await(t, calls)
+	if e := w.Close(); e != nil {
+		t.Fatal(e)
+	}
+	if e := w.Close(); e != nil {
+		t.Fatal(e)
+	}
+	await(t, w.Done())
+	replacement(t, path, "closed")
+	quiet(t, calls, 140*time.Millisecond)
+}
+
+func TestFileWatchRecoversAfterParentReplacement(t *testing.T) {
+	root := t.TempDir()
+	parent := filepath.Join(root, "config")
+	if err := os.Mkdir(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(parent, "feature.toml")
+	write(t, path, "old")
+	values := make(chan string, 16)
+	w, err := dev.Watch(t.Context(), dev.WatchOptions{Files: []string{path}, Debounce: 50 * time.Millisecond}, func(context.Context) error {
+		b, _ := os.ReadFile(path)
+		values <- string(b)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	awaitValue := func(want string) {
+		t.Helper()
+		deadline := time.NewTimer(4 * time.Second)
+		defer deadline.Stop()
+		for {
+			select {
+			case value := <-values:
+				if value == want {
+					return
+				}
+			case <-deadline.C:
+				t.Fatalf("did not observe %q", want)
+			}
+		}
+	}
+	if err := os.Rename(parent, filepath.Join(root, "old-config")); err != nil {
+		t.Fatal(err)
+	}
+	awaitValue("")
+	if err := os.Mkdir(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	replacement(t, path, "new")
+	awaitValue("new")
+	replacement(t, path, "later")
+	awaitValue("later")
+}
+func TestDirectoryAndRecursiveNewSubdirectories(t *testing.T) {
+	for _, recursive := range []bool{false, true} {
+		t.Run(map[bool]string{false: "direct", true: "recursive"}[recursive], func(t *testing.T) {
+			root := t.TempDir()
+			sub := filepath.Join(root, "sub", "nested")
+			if e := os.MkdirAll(sub, 0700); e != nil {
+				t.Fatal(e)
+			}
+			calls := make(chan struct{}, 20)
+			w, e := dev.Watch(context.Background(), dev.WatchOptions{Dirs: []string{root}, Recursive: recursive, Debounce: 40 * time.Millisecond}, func(context.Context) error { calls <- struct{}{}; return nil })
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer w.Close()
+			replacement(t, filepath.Join(root, "direct.toml"), "direct")
+			await(t, calls)
+			replacement(t, filepath.Join(sub, "nested.toml"), "nested")
+			if !recursive {
+				quiet(t, calls, 150*time.Millisecond)
+				return
+			}
+			await(t, calls)
+			newdir := filepath.Join(root, "new", "sub")
+			if e := os.MkdirAll(newdir, 0700); e != nil {
+				t.Fatal(e)
+			}
+			await(t, calls)
+			quiet(t, calls, 100*time.Millisecond)
+			replacement(t, filepath.Join(newdir, "new.toml"), "new nested")
+			await(t, calls)
+		})
+	}
+}
+func TestCloseCancelsAndWaitsForCallback(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+	root := t.TempDir()
+	started, exited := make(chan struct{}), make(chan struct{})
+	w, e := dev.Watch(context.Background(), dev.WatchOptions{Dirs: []string{root}, Debounce: time.Millisecond}, func(ctx context.Context) error { close(started); <-ctx.Done(); close(exited); return ctx.Err() })
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer w.Close()
+	write(t, filepath.Join(root, "new.toml"), "value")
+	await(t, started)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if e := w.Close(); e != nil {
+				t.Error(e)
+			}
+		})
+	}
+	wg.Wait()
+	await(t, exited)
+	await(t, w.Done())
+}
+func TestWatcherErrorsAndParentCancellation(t *testing.T) {
+	root := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sentinel := errors.New("reload failure")
+	errs := make(chan error, 2)
+	var calls atomic.Int32
+	w, e := dev.Watch(ctx, dev.WatchOptions{Dirs: []string{root}, Debounce: 20 * time.Millisecond, OnError: func(err error) { errs <- err }}, func(context.Context) error { calls.Add(1); return sentinel })
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer w.Close()
+	replacement(t, filepath.Join(root, "value.toml"), "x")
+	select {
+	case err := <-errs:
+		if !errors.Is(err, sentinel) {
+			t.Fatal(err)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("no error callback")
+	}
+	cancel()
+	await(t, w.Done())
+	if calls.Load() != 1 {
+		t.Fatal("undebounced callbacks")
+	}
+}
+func TestBadTargets(t *testing.T) {
+	root := t.TempDir()
+	for _, opts := range []dev.WatchOptions{{}, {Dirs: []string{root}, Debounce: -1}, {Files: []string{filepath.Join(root, "hidden.tmp")}}, {Dirs: []string{filepath.Join(root, "absent")}}, {Dirs: []string{""}}} {
+		if w, e := dev.Watch(context.Background(), opts, func(context.Context) error { return nil }); w != nil || e == nil {
+			if w != nil {
+				_ = w.Close()
+			}
+			t.Fatal("invalid watch target accepted")
+		}
+	}
+}

@@ -1,0 +1,231 @@
+package gin
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync/atomic"
+	"time"
+
+	"github.com/RongStudy/forgeGo/forge"
+	"github.com/RongStudy/forgeGo/toolkit/config"
+	native "github.com/gin-gonic/gin"
+)
+
+// Routes configures an engine during Init, after optional app dependencies.
+type Routes func(*forge.App, *native.Engine) error
+
+// ShutdownHook signals/closes application-owned upgraded or hijacked connections.
+// It must honor the shutdown context; net/http does not track those connections.
+type ShutdownHook func(context.Context) error
+
+// MiddlewareFactory allows replacement/reordering of built-in middleware.
+type MiddlewareFactory func(*forge.App, Config) []native.HandlerFunc
+
+// Option configures a new Gin module without starting it.
+type Option func(*Module)
+
+// WithRoutes adds a business route callback.
+func WithRoutes(routes Routes) Option { return func(m *Module) { m.routes = append(m.routes, routes) } }
+
+// WithMiddleware replaces the default chain; nil restores the default.
+func WithMiddleware(chain MiddlewareFactory) Option { return func(m *Module) { m.middle = chain } }
+
+// WithShutdownHook adds a hook for hijacked connections in registration order.
+func WithShutdownHook(hook ShutdownHook) Option {
+	return func(m *Module) { m.hooks = append(m.hooks, hook) }
+}
+
+// Module owns a Gin engine, network listener, and HTTP Serve goroutine.
+type Module struct {
+	cfg      Config
+	app      *forge.App
+	server   *http.Server
+	listener net.Listener
+	done     chan struct{}
+	alive    atomic.Bool
+	address  atomic.Value
+	routes   []Routes
+	hooks    []ShutdownHook
+	middle   MiddlewareFactory
+}
+
+// New configures an inactive Gin server.
+func New(opts ...Option) *Module {
+	m := &Module{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
+	}
+	return m
+}
+
+// Name is the gin module and resource key.
+func (*Module) Name() string { return "gin" }
+
+// DependsOn declares no hard dependencies; web-only startup is supported.
+func (*Module) DependsOn() []string { return nil }
+
+// OptionalDependsOn starts ingress after installed logger and pools and drains it first.
+func (*Module) OptionalDependsOn() []string {
+	return []string{"logger", "database", "redis", "httpclient"}
+}
+
+// ConfigSpec declares the server section and explicit listen address override.
+func (*Module) ConfigSpec() forge.ConfigSpec {
+	return forge.ConfigSpec{Section: "server", Schema: Config{}, Defaults: DefaultConfig(), Env: []config.EnvBinding{{Name: "FORGE_SERVER_ADDR", Key: "server.addr"}}}
+}
+
+// Init builds middleware/routes and prepares an http.Server without listening.
+func (m *Module) Init(ctx context.Context, a *forge.App) (result error) {
+	// Gin panics on invalid/duplicate route registration. Convert third-party
+	// programming errors into a startup error without echoing unsafe values.
+	defer func() {
+		if recover() != nil {
+			result = errors.New("Gin route or middleware setup failed")
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.app = a
+	if err := a.Config().Decode("server", &m.cfg); err != nil {
+		return err
+	}
+	if m.cfg.Mode != "" && native.Mode() != m.cfg.Mode {
+		return fmt.Errorf("server.mode must match Gin process mode; set GIN_MODE before startup")
+	}
+	e := native.New()
+	// Gin's automatic redirects run before middleware and honor forwarded
+	// prefixes without checking trusted proxies. Keep unmatched paths in the
+	// regular middleware chain unless a business route explicitly redirects.
+	e.RedirectTrailingSlash = false
+	if err := e.SetTrustedProxies(m.cfg.TrustedProxies); err != nil {
+		return errors.New("invalid trusted proxy configuration")
+	}
+	e.ForwardedByClientIP = len(m.cfg.TrustedProxies) > 0
+	chain := m.middle
+	if chain == nil {
+		chain = DefaultMiddleware
+	}
+	e.Use(chain(a, m.cfg)...)
+	if m.cfg.LivePath != "" {
+		e.GET(m.cfg.LivePath, func(c *native.Context) {
+			if !a.Live() {
+				c.JSON(http.StatusServiceUnavailable, native.H{"live": false})
+				return
+			}
+			c.JSON(http.StatusOK, native.H{"live": true})
+		})
+	}
+	if m.cfg.ReadyPath != "" {
+		e.GET(m.cfg.ReadyPath, func(c *native.Context) {
+			report := a.Readiness(c.Request.Context())
+			status := http.StatusOK
+			if !report.Ready {
+				status = http.StatusServiceUnavailable
+			}
+			c.JSON(status, report)
+		})
+	}
+	for _, register := range m.routes {
+		if register == nil {
+			return errors.New("nil route callback")
+		}
+		if err := register(a, e); err != nil {
+			return fmt.Errorf("register Gin routes: %w", err)
+		}
+	}
+	dur := func(s string) time.Duration { d, _ := time.ParseDuration(s); return d }
+	m.server = &http.Server{Addr: m.cfg.Addr, Handler: e.Handler(), ReadHeaderTimeout: dur(m.cfg.ReadHeaderTimeout), ReadTimeout: dur(m.cfg.ReadTimeout), WriteTimeout: dur(m.cfg.WriteTimeout), IdleTimeout: dur(m.cfg.IdleTimeout), MaxHeaderBytes: m.cfg.MaxHeaderBytes, BaseContext: func(net.Listener) context.Context { return ctx }}
+	return a.Provide("gin", e)
+}
+
+// Start binds synchronously so listen failure rolls back earlier modules.
+func (m *Module) Start(ctx context.Context) error {
+	l, err := (&net.ListenConfig{}).Listen(ctx, m.cfg.Network, m.cfg.Addr)
+	if err != nil {
+		return fmt.Errorf("bind HTTP listener: %w", err)
+	}
+	m.listener = l
+	m.done = make(chan struct{})
+	m.address.Store(l.Addr().String())
+	m.alive.Store(true)
+	go func() {
+		defer close(m.done)
+		err := m.server.Serve(l)
+		m.alive.Store(false)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			m.app.Fail("gin", err)
+		}
+	}()
+	return nil
+}
+
+// Started logs the bound address after Forge releases its lifecycle lock, so a
+// blocked log sink cannot stall startup rollback or Shutdown.
+func (m *Module) Started(ctx context.Context) {
+	m.app.Log(ctx, slog.LevelInfo, "HTTP listener started", slog.String("addr", m.Address()))
+}
+
+// Stop drains HTTP requests, forces Close on deadline, and waits for Serve.
+func (m *Module) Stop(ctx context.Context) error {
+	if m.listener == nil {
+		return nil
+	}
+	d, _ := time.ParseDuration(m.cfg.ShutdownTimeout)
+	ctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	var hooksDone chan error
+	if len(m.hooks) != 0 {
+		hooksDone = make(chan error, 1)
+		// net/http calls this once listeners stop accepting, before it waits
+		// for ordinary HTTP requests. Upgraded connections drain in parallel.
+		m.server.RegisterOnShutdown(func() {
+			var err error
+			for _, hook := range m.hooks {
+				if hook != nil {
+					err = errors.Join(err, hook(ctx))
+				}
+			}
+			hooksDone <- err
+		})
+	}
+	err := m.server.Shutdown(ctx)
+	if err != nil {
+		err = errors.Join(err, m.server.Close())
+	}
+	// If Stop wins the race with the Serve goroutine starting, Shutdown may
+	// not know about its listener yet; closing it explicitly is always safe.
+	if e := m.listener.Close(); e != nil && !errors.Is(e, net.ErrClosed) {
+		err = errors.Join(err, e)
+	}
+	<-m.done
+	m.listener = nil
+	if hooksDone != nil {
+		err = errors.Join(err, <-hooksDone)
+	}
+	return err
+}
+
+// Address returns the actual listening address after a successful Start.
+func (m *Module) Address() string { addr, _ := m.address.Load().(string); return addr }
+
+// Check reports listener readiness without network I/O.
+func (m *Module) Check(context.Context) error {
+	if !m.alive.Load() {
+		return forge.ErrResourceUnavailable
+	}
+	return nil
+}
+
+// HealthRequired marks ingress as necessary for web app readiness.
+func (*Module) HealthRequired() bool { return true }
+
+// Get returns the native Gin Engine owned by the App. Register routes only
+// during WithRoutes; adding routes to a serving engine is not thread-safe.
+func Get(a *forge.App) (*native.Engine, error) { return forge.Get[*native.Engine](a, "gin") }

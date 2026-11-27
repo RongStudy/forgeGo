@@ -1,0 +1,31 @@
+# macOS metadata
+.DS_Store
+
+# Local JetBrains / GoLand project settings.
+.idea/
+
+# Local environment and secrets; only commit sanitized templates.
+.env
+.env.*
+!.env.example
+/secrets/
+/examples/*/secrets/
+
+# Local Go workspace (the repository uses its checked-in go.mod).
+/go.work
+/go.work.sum
+
+# Build, Air, log and coverage output, including under examples.
+bin/
+tmp/
+logs/
+coverage/
+/server
+/server.exe
+/examples/*/server
+/examples/*/server.exe
+*.test
+*.test.exe
+*.out
+*.coverprofile
+*.pprof

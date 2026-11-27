@@ -1,0 +1,4 @@
+[database]
+enabled = true
+driver = "mysql"
+ping_on_start = true
