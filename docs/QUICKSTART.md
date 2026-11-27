@@ -1,5 +1,7 @@
 # Forge App 快速开始
 
+各模块的完整用法、配置默认值和常见错误见[使用指南](guides/README.md)。
+
 ## 应用装配
 
 从 [`examples/web-only/cmd/server`](../examples/web-only/cmd/server) 复制可编译的业务入口，

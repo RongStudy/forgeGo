@@ -8,6 +8,8 @@ Toolkit 的 [Config](toolkit/config/README.md)、[Logger](toolkit/logger/README.
 
 最低 Go **1.26.0**；开发、CI、发布构建使用 **1.26.11**。
 
+[按模块查阅使用指南](docs/guides/README.md) · [快速开始](docs/QUICKSTART.md) · [部署与排障](docs/guides/deployment.md)
+
 ## 运行示例
 
 克隆 [RongStudy/forgeGo](https://github.com/RongStudy/forgeGo) 后，在仓库根目录执行；已有本地仓库可跳过克隆：

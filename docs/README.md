@@ -1,6 +1,6 @@
-# Forge + Toolkit 设计规格
+# Forge + Toolkit 文档
 
-本目录包含面向 AI Coding Agent 的项目设计规格。
+从[按模块组织的使用指南](guides/README.md)查阅 API、配置、代码示例和排障。下面的设计规格、依赖记录和实施说明适合维护者进一步阅读。
 
 ## 文件说明
 
@@ -23,7 +23,7 @@
 | [`toolkit/httpclient-implementation.md`](toolkit/httpclient-implementation.md) | HTTP Client 实施、Forge 多文件配置、可选适配和实际验证范围 |
 | [`QUICKSTART.md`](QUICKSTART.md) | Forge App、路由、模块原生对象和开发 watcher |
 | [`OPERATIONS.md`](OPERATIONS.md) | 排障、运行边界和升级验证 |
-| [`../examples/README.md`](../examples/README.md) | 五种示例、Air 开发和生产 Docker |
+| [`../examples/README.md`](../examples/README.md) | 六种示例、Air 开发和生产 Docker |
 
 可复制的 Web 业务模板、`.air.toml` 和业务 Makefile 位于 [`../examples/web-only/`](../examples/web-only/)。
 

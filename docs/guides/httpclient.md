@@ -1,0 +1,129 @@
+# 出站 HTTP 模块
+
+[返回使用指南](README.md)
+
+`forge/modules/httpclient` 根据 TOML 创建命名客户端。每个服务拥有各自的 HTTP 策略与连接池。独立程序可直接使用 `toolkit/httpclient`。例如入站 Gin 可以通过名字取得 `catalog`，再使用当前请求 Context 调用下游。
+
+## 配置命名服务
+
+配置根下的 `base/httpclient.toml` 保存公共配置。在 Forge 注册 `httpmodule.New()` 并启用该段。
+
+```toml
+[httpclient]
+enabled = true
+
+[httpclient.defaults]
+timeout = "10s"
+stream_timeout = "2m"
+stream_idle_timeout = "30s"
+
+[httpclient.logging]
+enabled = true
+```
+
+为 `catalog` 创建 `base/services/catalog.toml`。服务文件直接从根写字段和子表。
+
+```toml
+base_url = "https://catalog.example.com/v1/"
+timeout = "3s"
+
+[headers]
+Accept = ["application/json"]
+
+[retry]
+enabled = true
+max_attempts = 3
+```
+
+- `production/services/catalog.toml` 或其他当前环境的同名文件可覆盖该服务。覆盖顺序是 Toolkit 默认值 → base 公共 → base 服务 → 当前环境公共 → 当前环境服务 → 显式环境绑定 → 程序覆盖。
+- `FORGE_HTTPCLIENT_TIMEOUT` 对应公共超时 `httpclient.defaults.timeout`。命名服务可用 `forge.WithBindings(config.EnvBinding{Name: "CATALOG_TIMEOUT", Key: "httpclient.services.catalog.timeout"})`。逻辑路径供绑定和诊断使用。
+- 服务名用小写字母开头，后续可包含小写字母、数字、`_` 和 `-`。`default` 为保留名。模块启用后会创建 `default`。该客户端从公共配置取值，业务使用绝对 URL。普通 `trusted` 命名服务要求 `base_url`。
+- 模块先检查所有服务和身份配置，再发布注册表。启动阶段不向下游发探测请求，运行态 readiness 也不包含 HTTP Client 下游。该配置变更需要重启。
+
+## 调用和复用
+
+```go
+package catalog
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/RongStudy/forgeGo/forge"
+	httpmodule "github.com/RongStudy/forgeGo/forge/modules/httpclient"
+	"github.com/RongStudy/forgeGo/toolkit/httpclient"
+)
+
+type Item struct {
+	ID string `json:"id"`
+}
+
+func Load(ctx context.Context, app *forge.App, id string) (Item, error) {
+	client, err := httpmodule.Get(app, "catalog")
+	if err != nil {
+		return Item{}, err
+	}
+	req, err := client.NewRequest(ctx, http.MethodGet, "items/{id}",
+		httpclient.WithPathParams(map[string]string{"id": id}))
+	if err != nil {
+		return Item{}, err
+	}
+	var item Item
+	_, err = client.DoJSON(req, &item, httpclient.WithRoute("catalog.item"))
+	return item, err
+}
+```
+
+实际项目可在业务模块 `Init` 或 Gin 路由回调中取一次客户端，注入业务服务。`RegistryFrom(app)` 返回 App 所有的注册表，支持 `Names()`、`Default()` 和 `Get(name)`。按准确名字查找，缺失返回 `httpclient.ErrClientNotFound`。App 关停时统一关闭客户端。
+
+用 `NewRequest` 搭配 `WithPathParams`、`WithQuery(url.Values)`、`WithHeaders(http.Header)` 和 `WithBody`。例如 `v1/` 基址配 `items/42` 得到 `/v1/items/42`，以 `/` 开头的目标会从站点根解析。请求级的 `WithTimeout`、`WithResponseLimit`、`WithRoute`、`WithRetry` 等传给 `Do` 类执行方法。可用 `GetJSON`、`PostJSON` 缩短常规调用。
+
+## 请求类型和响应所有权
+
+| 调用 | 行为 |
+|---|---|
+| `GetJSON`、`PostJSON`、`DoJSON` | 检查状态码，校验 JSON 类型并解码，内部关闭响应体 |
+| `DoBytes`、`DoText`、`DoDecode` | 检查状态码，带上限地消费响应体，内部关闭。`DoDecode` 接受自定义解码器 |
+| `Do`、`Stream` | 返回 `*http.Response`。调用方检查状态码并关闭 `Body`。使用 `Stream` 时按流配置执行 |
+| `Multipart` | 搭配 `WithBody` 构造 multipart。`FilePart.Open` 每次请求尝试打开文件，适合可回放源。`FilePart.Reader` 为单次读取 |
+| `Download` | 校验最终 HTTP `200` 后流式写入业务提供的 `io.Writer` |
+| `DownloadFile` | 写同目录临时文件，检查完成后原子发布。默认不覆盖。`Replace` 在 Unix 使用原子替换 |
+| `OpenSSE`、`ReceiveSSE` | `OpenSSE` 返回由调用方关闭的流，同一流由一个 goroutine 调用 `Next`。`ReceiveSSE` 使用回调接收事件，可显式启用有限重连 |
+
+普通 `JSON`、`Form`、`Text` 和 `Bytes` 正文可重放。`Reader` 为一次性流，`Replayable` 通过工厂提供每次尝试的新 Reader。上传、下载和 SSE 都应传入可取消的 Context。SSE 用 `DefaultSSEOptions` 开始，支持行/事件上限、心跳超时、重连次数和退避。HTTP `204` 表示上游停止订阅。下游是否补发断线期间的事件取决于服务端协议。
+
+## 超时、重试和访问目标
+
+| 配置 | 主要默认值与行为 |
+|---|---|
+| 普通请求 `timeout` | `10s`，包括等待和消费响应，实际还受调用方 Context 限制 |
+| `stream_timeout`、`stream_idle_timeout` | `2m`、`30s`，用于流的时间与读空闲预算 |
+| `[transport]` | 拨号 `3s`，TLS 握手 `5s`，等待响应头 `8s`，总空闲连接 `100`、每主机空闲 `10`、每主机连接 `50`。启用 HTTP/2，`auto_gzip` |
+| `[transport.proxy]` | 默认 `direct`，可信客户端也可显式选择 `environment` 或 `fixed` |
+| `[limits]` | 请求体与普通响应体 `10 MiB`，流 `100 MiB`，下载 `1 GiB`，错误预览 `4 KiB` |
+| `[retry]` | 应用重试默认关闭。启用后的默认总尝试数为 `3`，初始间隔 `200ms`、最大 `2s`，默认考虑 `408/429/502/503/504` 及部分暂时网络错误 |
+| `[redirect]` | 默认 `same_origin`，最多 `5` 跳。命名服务可配置允许列表模式 |
+| `[target]` | 默认 `trusted` 且要求 HTTPS。可能由不可信输入决定的目标用独立的 `public_only` 客户端，并按业务限制允许的 origins 或 ports |
+
+只有在服务端明确支持去重时才对非幂等方法启用 `allow_keyed_non_idempotent`，并通过 `WithIdempotencyKey` 发送 key，正文需要可回放。`MaxAttempts` 包括第一次发送。Go 传输仍可能做协议层恢复，实际业务应使用服务端去重保证重复操作的行为。[全部 TOML 字段和请求契约](../toolkit/httpclient-api-design.md)
+
+## 身份与扩展
+
+- 用 `WithCredentialBinding("catalog-reader", binding)` 注册凭据。`binding` 需要允许的 origins 和认证器或签名器。服务文件写 `credential_binding = "catalog-reader"`。真实 token 从业务密钥源提供给 `Bearer(TokenFunc)`。工具包也提供 `Basic`、`HeaderAPIKey`、`QueryAPIKey` 以及签名接口。
+- 客户端证书和私钥使用绝对路径，并在同一配置层成对配置。证书身份应限制到明确的 origin。自定义 CA 使用 `root_ca_file`。
+- `WithClientOptions(name, ...)` 为已有客户端添加 `WithObserver`、`WithAttemptMiddleware` 或其它 Toolkit 选项。日志默认关闭。Forge 在启用日志时接入 `app.Log`，优先使用有界的业务标签并避免记录正文、凭据或完整 URL。[应用扩展和 TLS 配置](../toolkit/httpclient-implementation.md) · [HTTP 限速与熔断](resilience.md)
+
+## 独立使用
+
+用 `httpclient.DefaultConfig()` 后调整 BaseURL、连接预算和策略，再 `httpclient.New(cfg, options...)`。构造阶段不发送网络请求。并发复用同一个服务的客户端，应用结束后由拥有者调用 `Shutdown(ctx)`。独立管理多客户端时可用 `NewRegistry` 转移所有权，交给注册表统一关闭。`WithTransport` 克隆一个自有池，`WithRoundTripper` 借用调用方池。原生逃生接口绕开托管策略，`public_only` 模式禁止使用这些接口。[独立客户端完整示例](../../toolkit/httpclient/README.md)
+
+## 排障与验证
+
+- 用 `errors.As` 取 `*httpclient.Error`，查看 `Kind()`、`Meta().StatusCode` 和 `Attempts()`。`Preview()`、`Headers()` 及解包的原始错误可能含敏感信息，应先提取必要字段再记录。
+- `KindPolicy` 常见于 HTTPS、目标或跳转限制。`KindAuth` 检查凭据绑定和允许 origin。`ErrResponseTooLarge` 检查当前 API 对应的正文上限。
+- 服务查不到时检查 `WithModules`、模块 `enabled`、配置目录和命名文件。测试本地明文 HTTP 时为专用测试客户端显式下调 HTTPS 限制，生产保持 HTTPS 默认值。
+
+```sh
+go test ./toolkit/httpclient/... ./forge/modules/httpclient
+go test -tags=dev ./forge/modules/httpclient
+```
