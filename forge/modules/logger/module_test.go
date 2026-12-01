@@ -76,6 +76,53 @@ func TestForgeContextLoggingAndParentContext(t *testing.T) {
 	}
 }
 
+func TestForgeAppLoggingWithStandardContext(t *testing.T) {
+	var out bytes.Buffer
+	a, err := forge.New(forge.WithEnvironment(config.Test), forge.WithConfigDir(t.TempDir()),
+		forge.WithModules(logmodule.New(logger.WithOutput(&out, nil))),
+		forge.WithOverrides(map[string]any{"logger": map[string]any{"min_level": "trace", "stacktrace_level": "none"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Shutdown(context.Background()) })
+	ctx := logcontext.WithIDs(t.Context(), logcontext.IDs{Request: "r-1", Trace: "t-1", Span: "s-1"})
+	a.Debug(ctx, "filtered")
+	if out.Len() != 0 {
+		t.Fatalf("trace threshold should filter debug: %s", out.String())
+	}
+	log, err := logmodule.Get(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := log.SetMinLevel(logger.DebugLevel); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		level string
+		write func(context.Context, string, ...slog.Attr)
+	}{
+		{"DEBUG", a.Debug}, {"TRACE", a.Trace}, {"INFO", a.Info}, {"WARN", a.Warn},
+		{"ERROR", a.Error}, {"DPANIC", a.DPanic}, {"PANIC", a.Panic}, {"FATAL", a.Fatal},
+	} {
+		t.Run(tc.level, func(t *testing.T) {
+			out.Reset()
+			tc.write(ctx, "item loaded", slog.String("item_id", "42"))
+			var event map[string]any
+			if err := json.Unmarshal(out.Bytes(), &event); err != nil {
+				t.Fatal(err)
+			}
+			if event["level"] != tc.level || event["message"] != "item loaded" || event["item_id"] != "42" ||
+				event["request_id"] != "r-1" || event["trace_id"] != "t-1" || event["span_id"] != "s-1" ||
+				event["service"] != "forge-app" || event["environment"] != "test" {
+				t.Fatalf("unexpected structured log: %v", event)
+			}
+		})
+	}
+}
+
 func TestForgeLoggingReportsCallSite(t *testing.T) {
 	var out bytes.Buffer
 	a, err := forge.New(forge.WithEnvironment(config.Test), forge.WithConfigDir(t.TempDir()),
@@ -98,13 +145,15 @@ func TestForgeLoggingReportsCallSite(t *testing.T) {
 	ctx.Info("context")
 	_, _, appLine, _ := runtime.Caller(0)
 	a.Log(ctx, slog.LevelInfo, "app")
+	_, _, appInfoLine, _ := runtime.Caller(0)
+	a.Info(t.Context(), "app info")
 	_, _, toolkitLine, _ := runtime.Caller(0)
 	toolkit.InfoContext(ctx, "toolkit")
 	_, _, rawLine, _ := runtime.Caller(0)
 	toolkit.Raw().Info("raw")
 
 	decoder := json.NewDecoder(&out)
-	for _, line := range []int{contextLine + 1, appLine + 1, toolkitLine + 1, rawLine + 1} {
+	for _, line := range []int{contextLine + 1, appLine + 1, appInfoLine + 1, toolkitLine + 1, rawLine + 1} {
 		var entry struct{ Caller, Stack string }
 		if err := decoder.Decode(&entry); err != nil {
 			t.Fatal(err)
@@ -126,14 +175,19 @@ func TestForgeFallbackReportsCallSite(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := a.Context(t.Context())
-	_, file, line, _ := runtime.Caller(0)
+	_, file, contextLine, _ := runtime.Caller(0)
 	ctx.Info("fallback")
-	var entry struct{ Source slog.Source }
-	if err := json.Unmarshal(out.Bytes(), &entry); err != nil {
-		t.Fatal(err)
-	}
-	if entry.Source.File != file || entry.Source.Line != line+1 {
-		t.Fatalf("source = %v, want %s:%d", entry.Source, file, line+1)
+	_, _, appInfoLine, _ := runtime.Caller(0)
+	a.Info(t.Context(), "app fallback")
+	decoder := json.NewDecoder(&out)
+	for _, line := range []int{contextLine + 1, appInfoLine + 1} {
+		var entry struct{ Source slog.Source }
+		if err := decoder.Decode(&entry); err != nil {
+			t.Fatal(err)
+		}
+		if entry.Source.File != file || entry.Source.Line != line {
+			t.Fatalf("source = %v, want %s:%d", entry.Source, file, line)
+		}
 	}
 }
 

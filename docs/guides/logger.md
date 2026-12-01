@@ -2,7 +2,7 @@
 
 [返回使用指南](README.md)
 
-在 `forge.WithModules` 中注册 `logmodule.New()`。在请求、任务或命令的入口用 `app.Context(parent)` 创建 `forge.Context`，业务就可以直接调用 `ctx.Debug()`、`ctx.Trace()` 和其他日志方法。模块名与配置段均为 `logger`。日志自动添加 `service`、`environment` 和 Context 中已有的请求及追踪 ID。模块未启用或尚未发布时，使用当前 App 的 fallback logger。
+在 `forge.WithModules` 中注册 `logmodule.New()`。标准 `context.Context` 可直接传给 `app.Info(ctx, ...)`、`app.Error(ctx, ...)` 等方法。通过 Gin 路由适配器或 `app.Context(parent)` 拿到 `forge.Context` 时，也可以直接调用 `ctx.Info(...)`。模块名与配置段均为 `logger`。日志自动添加 `service`、`environment` 和 Context 中已有的请求及追踪 ID。模块未启用或尚未发布时，使用当前 App 的 fallback logger。
 
 ## 记录结构化事件
 
@@ -10,6 +10,7 @@
 package audit
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/RongStudy/forgeGo/forge"
@@ -20,9 +21,13 @@ func ItemLoaded(ctx forge.Context, id string) {
 	ctx.Trace("item lookup finished", slog.String("component", "repository"))
 	ctx.Info("item loaded", slog.String("item_id", id))
 }
+
+func ItemLoadedWithApp(ctx context.Context, app *forge.App, id string) {
+	app.Info(ctx, "item loaded", slog.String("item_id", id))
+}
 ```
 
-Gin handler 可用 `ctx := app.Context(c.Request.Context())`，再把同一个 `ctx` 传给 SQL、GORM 或 HTTP 客户端。普通日志调用不需要 `logmodule.Get`、`Named`、`With` 或 `WithContext`。需要接入接受原生 Zap 的库时，使用 `logmodule.Get(app)` 获取 Toolkit logger，再用 `Raw()`。`DPanic`、`Panic` 和 `Fatal` 调用只记录事件。[Forge Context](app.md#统一请求与任务-context) · [请求关联](logcontext.md)
+原生 Gin handler 可直接调用 `app.Info(c.Request.Context(), "item loaded")`。需要接入接受原生 Zap 的库时，使用 `logmodule.Get(app)` 获取 Toolkit logger，再用 `Raw()`。`DPanic`、`Panic` 和 `Fatal` 调用只记录事件。[Forge Context](app.md#统一请求与任务-context) · [请求关联](logcontext.md)
 
 ## 配置 `logger.toml`
 
