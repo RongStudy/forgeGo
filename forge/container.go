@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"runtime"
+	"time"
 
 	"github.com/RongStudy/forgeGo/toolkit/logcontext"
 )
@@ -85,6 +87,12 @@ func (a *App) SetEventLogger(log EventLogger) error {
 
 // Log writes an application event. Callers must not include sensitive values.
 func (a *App) Log(ctx context.Context, level slog.Level, message string, attrs ...slog.Attr) {
+	a.logEvent(ctx, level, message, attrs)
+}
+
+// The public App and Context logging methods share this call depth so logging
+// adapters can report their caller consistently.
+func (a *App) logEvent(ctx context.Context, level slog.Level, message string, attrs []slog.Attr) {
 	a.mu.RLock()
 	log := a.log
 	a.mu.RUnlock()
@@ -92,15 +100,26 @@ func (a *App) Log(ctx context.Context, level slog.Level, message string, attrs .
 		log(ctx, level, message, attrs...)
 		return
 	}
+	if ctx == nil {
+		ctx = context.Background() // Match slog.Logger.LogAttrs for a nil context.
+	}
+	handler := a.fallback.Handler()
+	if !handler.Enabled(ctx, level) {
+		return
+	}
+	var pcs [1]uintptr
+	runtime.Callers(3, pcs[:]) // Callers, logEvent, and the public log method.
+	record := slog.NewRecord(time.Now(), level, message, pcs[0])
+	record.AddAttrs(attrs...)
 	ids := logcontext.From(ctx)
 	if ids.Request != "" {
-		attrs = append(attrs, slog.String("request_id", ids.Request))
+		record.AddAttrs(slog.String("request_id", ids.Request))
 	}
 	if ids.Trace != "" {
-		attrs = append(attrs, slog.String("trace_id", ids.Trace))
+		record.AddAttrs(slog.String("trace_id", ids.Trace))
 	}
 	if ids.Span != "" {
-		attrs = append(attrs, slog.String("span_id", ids.Span))
+		record.AddAttrs(slog.String("span_id", ids.Span))
 	}
-	a.fallback.LogAttrs(ctx, level, message, attrs...)
+	_ = handler.Handle(ctx, record)
 }

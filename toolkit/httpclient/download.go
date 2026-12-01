@@ -75,12 +75,11 @@ func rejectBody(req *http.Request, op string) error {
 func (c *Client) rejectStatus(ctx context.Context, res *http.Response, m ResponseMeta, limit int64) error {
 	maxPreview := min(c.cfg.Limits.MaxErrorPreviewBytes, limit)
 	p, err := io.ReadAll(io.LimitReader(res.Body, maxPreview+1))
-	if b, ok := res.Body.(*responseBody); ok {
-		b.end(responseFailure("check response status", KindHTTPStatus, m, err))
-	}
-	e := responseFailure("check response status", KindHTTPStatus, m, errors.Join(err, res.Body.Close()))
+	body := res.Body.(*responseBody)
+	e := responseFailure("check response status", KindHTTPStatus, m, errors.Join(err, body.closeInput()))
 	e.truncated = int64(len(p)) > maxPreview || errors.Is(err, ErrResponseTooLarge)
 	e.preview = p[:min(int64(len(p)), maxPreview)]
+	_ = body.end(e, false)
 	if m.exhausted {
 		return c.mapError(ctx, newRetryError(e, m.summaries))
 	}
@@ -112,7 +111,7 @@ func (c *Client) Download(req *http.Request, dst io.Writer, cfg DownloadOptions,
 		if managed {
 			// Finish with the outcome returned to the caller so the observed
 			// call result matches it; end is a no-op if already finished.
-			body.end(err)
+			_ = body.end(err, false)
 		}
 	}()
 	return m, copyDownload(req, res, m, dst, cfg.Progress)
@@ -152,7 +151,7 @@ func (c *Client) DownloadFile(req *http.Request, path string, cfg DownloadOption
 		if err != nil {
 			err = c.mapError(req.Context(), responseFailure("download file", classify(err, KindBodyWrite), m, err))
 		}
-		body.end(err)
+		_ = body.end(err, false)
 	}()
 	f, err := os.CreateTemp(filepath.Dir(path), ".forge-download-*")
 	if err != nil {

@@ -11,10 +11,123 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
+
+func TestBodylessSuccessIgnoresContentEncoding(t *testing.T) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "br")
+		switch r.URL.Path {
+		case "/no-content":
+			w.WriteHeader(http.StatusNoContent)
+		case "/reset":
+			w.WriteHeader(http.StatusResetContent)
+		default:
+			w.Header().Set("Content-Length", "123456789")
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer s.Close()
+	c := clientFor(t, tlsConfigFor(s))
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{http.MethodHead, "/", http.StatusOK},
+		{http.MethodGet, "/no-content", http.StatusNoContent},
+		{http.MethodGet, "/reset", http.StatusResetContent},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			req, err := c.NewRequest(t.Context(), tc.method, tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := 42
+			meta, err := c.DoDecode(req, &out, func(context.Context, ResponseMeta, io.Reader, any) error {
+				return errors.New("decoder called for a bodyless response")
+			})
+			if err != nil || out != 42 || meta.StatusCode != tc.status {
+				t.Fatalf("bodyless response: value=%d status=%d error=%v", out, meta.StatusCode, err)
+			}
+		})
+	}
+}
+
+type blockingCloseBody struct {
+	io.Reader
+	started, release chan struct{}
+}
+
+func (b *blockingCloseBody) Close() error {
+	close(b.started)
+	<-b.release
+	return nil
+}
+
+func TestShutdownWaitsForResponseBodyClose(t *testing.T) {
+	for _, how := range []string{"caller", "cancellation", "helper"} {
+		t.Run(how, func(t *testing.T) {
+			body := &blockingCloseBody{strings.NewReader("sample"), make(chan struct{}), make(chan struct{})}
+			c := clientFor(t, DefaultConfig(), WithRoundTripper(roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: body, ContentLength: 6}, nil
+			})))
+			release := sync.OnceFunc(func() { close(body.release) })
+			defer release()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req, err := c.NewRequest(ctx, http.MethodGet, "https://example.test/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := make(chan error, 1)
+			if how == "helper" {
+				go func() {
+					_, _, err := c.DoText(req)
+					result <- err
+				}()
+			} else {
+				res, err := c.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if how == "cancellation" {
+					cancel()
+				} else {
+					go func() { result <- res.Body.Close() }()
+				}
+			}
+			select {
+			case <-body.started:
+			case <-time.After(3 * time.Second):
+				t.Fatal("native Close did not start")
+			}
+			stop, cancelStop := context.WithTimeout(t.Context(), 30*time.Millisecond)
+			defer cancelStop()
+			if err := c.Shutdown(stop); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Shutdown did not wait for the closing body: %v", err)
+			}
+			release()
+			wait, cancelWait := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancelWait()
+			if err := c.Shutdown(wait); err != nil {
+				t.Fatalf("Shutdown after body closes: %v", err)
+			}
+			if how != "cancellation" {
+				select {
+				case err := <-result:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-wait.Done():
+					t.Fatal("caller did not finish after Close")
+				}
+			}
+		})
+	}
+}
 
 func TestPanickingAttemptClosesUnpublishedResponse(t *testing.T) {
 	for _, phase := range []string{"header hook", "middleware after send"} {

@@ -37,6 +37,12 @@ func (s *Snapshot) NamedSourcesChanged(next *Snapshot) bool {
 	return !equalSourceValue(s.namedSources, next.namedSources)
 }
 
+// OriginsChanged reports a change in the recorded source of a configuration
+// key, even when the effective value and loaded files are unchanged.
+func (s *Snapshot) OriginsChanged(next *Snapshot) bool {
+	return !maps.Equal(s.origins, next.origins)
+}
+
 // equalSourceValue compares normalized source trees. Unlike reflect.DeepEqual
 // it treats a NaN as unchanged at the same position, because independent loads
 // of the same TOML file produce NaN values that are never ==.

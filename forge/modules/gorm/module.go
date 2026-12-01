@@ -37,7 +37,17 @@ type Module struct{ *module }
 // New constructs an unopened GORM module. The caller selects both the pool
 // opener and the dialect. The module does not run migrations or log SQL.
 func New(open database.OpenFunc, dialect DialectorFunc) *Module {
-	return &Module{sqlmodule.New(open, func(ctx context.Context, pool *sql.DB) (any, error) {
+	return &Module{sqlmodule.New(open, bind(dialect))}
+}
+
+// NewNamed constructs an independent GORM pool for the database_<connection> section.
+// The connection name must be nonempty and use lowercase letters, digits or underscores.
+func NewNamed(connection string, open database.OpenFunc, dialect DialectorFunc) *Module {
+	return &Module{sqlmodule.NewNamed(connection, open, bind(dialect))}
+}
+
+func bind(dialect DialectorFunc) func(context.Context, *sql.DB) (any, error) {
+	return func(ctx context.Context, pool *sql.DB) (any, error) {
 		if dialect == nil {
 			return nil, ErrMissingDialector
 		}
@@ -62,12 +72,20 @@ func New(open database.OpenFunc, dialect DialectorFunc) *Module {
 			return nil, errors.Join(ErrPoolMismatch, bound.Close())
 		}
 		return raw, nil
-	})}
+	}
 }
 
 // Get returns the native App-owned GORM handle without transferring ownership.
 func Get(a *forge.App) (*gorm.DB, error) {
-	native, err := sqlmodule.Native(a)
+	return gormDB(sqlmodule.Native(a))
+}
+
+// GetNamed returns the App-owned GORM handle for one named module.
+func GetNamed(a *forge.App, connection string) (*gorm.DB, error) {
+	return gormDB(sqlmodule.NamedNative(a, connection))
+}
+
+func gormDB(native any, err error) (*gorm.DB, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -79,3 +97,8 @@ func Get(a *forge.App) (*gorm.DB, error) {
 
 // SQLDB returns the underlying App-owned database/sql pool. Do not close it.
 func SQLDB(a *forge.App) (*sql.DB, error) { return sqlmodule.SQLDB(a) }
+
+// NamedSQLDB returns the native App-owned pool for one named module.
+func NamedSQLDB(a *forge.App, connection string) (*sql.DB, error) {
+	return sqlmodule.NamedSQLDB(a, connection)
+}

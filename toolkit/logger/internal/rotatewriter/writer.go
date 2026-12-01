@@ -1,6 +1,7 @@
-// Package rotatewriter implements synchronous size-based file rotation.
+// Package rotatewriter implements synchronous calendar and size-based file rotation.
 // It starts no goroutines. A pathname has one owner per process; sharing files
-// between processes is unsupported. Compression and retention run on rotation.
+// between processes is unsupported. Compression and retention run on rotation
+// and on the first write when using a calendar filename.
 package rotatewriter
 
 import (
@@ -21,13 +22,19 @@ var (
 	ErrOwned = errors.New("log file already has an owner")
 	owners   = struct {
 		sync.Mutex
-		paths map[string]*Writer
-		files map[*Writer]os.FileInfo
-	}{paths: make(map[string]*Writer), files: make(map[*Writer]os.FileInfo)}
+		paths       map[string]*Writer
+		files       map[string]os.FileInfo
+		maintenance map[string]os.FileInfo
+	}{
+		paths:       make(map[string]*Writer),
+		files:       make(map[string]os.FileInfo),
+		maintenance: make(map[string]os.FileInfo),
+	}
 )
 
 // Config sets file rotation limits. MaxSize is in bytes; MaxAge is in days.
-// Zero MaxBackups/MaxAge means unlimited count/age respectively.
+// Zero MaxBackups/MaxAge means unlimited count/age respectively. Zero MaxSize
+// disables size splitting when Filename contains a calendar placeholder.
 type Config struct {
 	Filename   string
 	MaxSize    int64
@@ -39,22 +46,32 @@ type Config struct {
 
 // Writer owns an append-only active file. It must not be copied.
 type Writer struct {
-	mu          sync.Mutex
-	cfg         Config
-	file        *os.File
-	size        int64
-	closed      bool
-	closeErr    error
-	maintenance error
-	failures    uint64
-	sequence    uint64
-	now         func() time.Time
-	remove      func(string) error
+	mu                 sync.Mutex
+	cfg                Config
+	name               periodName
+	period             string
+	path               string
+	file               *os.File
+	size               int64
+	closed             bool
+	closeErr           error
+	maintenance        error
+	initialMaintenance bool
+	failures           uint64
+	sequence           uint64
+	now                func() time.Time
+	remove             func(string) error
 }
 
 // New opens a file immediately and reserves its canonical path until Close.
-func New(cfg Config) (*Writer, error) {
-	if cfg.Filename == "" || cfg.MaxSize <= 0 || cfg.MaxBackups < 0 || cfg.MaxAge < 0 {
+func New(cfg Config) (*Writer, error) { return newWriter(cfg, time.Now) }
+
+func newWriter(cfg Config, now func() time.Time) (*Writer, error) {
+	name, err := parsePeriodName(cfg.Filename)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Filename == "" || cfg.MaxSize < 0 || cfg.MaxSize == 0 && name.layout == "" || cfg.MaxBackups < 0 || cfg.MaxAge < 0 {
 		return nil, errors.New("invalid rotating writer configuration")
 	}
 	path, err := filepath.Abs(cfg.Filename)
@@ -69,22 +86,23 @@ func New(cfg Config) (*Writer, error) {
 		return nil, err
 	}
 	path = filepath.Join(parent, filepath.Base(path))
-	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
-		return nil, errors.New("log destination is not a regular file")
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
 	cfg.Filename = path
-	w := &Writer{cfg: cfg, now: time.Now, remove: os.Remove}
+	w := &Writer{cfg: cfg, name: name, path: path, now: now, remove: os.Remove}
+	if name.layout != "" {
+		w.period = w.rotationTime().Format(name.layout)
+		w.path = filepath.Join(parent, name.filename(w.period))
+		w.initialMaintenance = true
+	}
 	owners.Lock()
 	defer owners.Unlock()
-	if owners.paths[path] != nil {
+	if owners.paths[cfg.Filename] != nil {
 		return nil, ErrOwned
 	}
 	if err := w.openLocked(); err != nil {
 		return nil, err
 	}
-	owners.paths[path] = w
+	owners.paths[cfg.Filename] = w
+	owners.paths[w.path] = w
 	return w, nil
 }
 
@@ -95,28 +113,53 @@ func (w *Writer) open() error {
 }
 
 func (w *Writer) openLocked() error {
-	f, err := os.OpenFile(w.cfg.Filename, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	f, info, err := w.openFileLocked(w.path)
 	if err != nil {
 		return err
+	}
+	owners.files[w.path] = info
+	w.file, w.size = f, info.Size()
+	return nil
+}
+
+func (w *Writer) openFileLocked(path string) (*os.File, os.FileInfo, error) {
+	if owner := owners.paths[path]; owner != nil && owner != w {
+		return nil, nil, ErrOwned
+	}
+	if owners.maintenance[path] != nil {
+		return nil, nil, ErrOwned
+	}
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return nil, nil, errors.New("log destination is not a regular file")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, nil, err
 	}
 	info, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
-		return err
+		return nil, nil, err
 	}
 	if !info.Mode().IsRegular() {
 		_ = f.Close()
-		return errors.New("log destination is not regular")
+		return nil, nil, errors.New("log destination is not regular")
 	}
-	for other, opened := range owners.files {
-		if other != w && os.SameFile(opened, info) {
+	for openedPath, opened := range owners.files {
+		if path != openedPath && os.SameFile(opened, info) {
 			_ = f.Close()
-			return ErrOwned
+			return nil, nil, ErrOwned
 		}
 	}
-	owners.files[w] = info
-	w.file, w.size = f, info.Size()
-	return nil
+	for _, backup := range owners.maintenance {
+		if os.SameFile(backup, info) {
+			_ = f.Close()
+			return nil, nil, ErrOwned
+		}
+	}
+	return f, info, nil
 }
 
 // Write appends a whole record unless its size exceeds MaxSize. Maintenance
@@ -127,29 +170,53 @@ func (w *Writer) Write(p []byte) (int, error) {
 	if w.closed {
 		return 0, ErrClosed
 	}
-	if int64(len(p)) > w.cfg.MaxSize {
+	if w.cfg.MaxSize > 0 && int64(len(p)) > w.cfg.MaxSize {
 		return 0, ErrTooLarge
 	}
 	if len(p) == 0 {
 		return 0, nil
+	}
+	var now time.Time
+	maintain := w.initialMaintenance
+	if w.name.layout != "" {
+		now = w.rotationTime()
+		period := now.Format(w.name.layout)
+		// A clock rollback may revisit a compressed or expired period. Keep
+		// the currently open period until the wall clock advances again.
+		if period > w.period {
+			if err := w.advance(period); err != nil {
+				w.record(err)
+			} else {
+				maintain = true
+			}
+		}
 	}
 	if w.file == nil {
 		if err := w.open(); err != nil {
 			return 0, err
 		}
 	}
-	if w.size+int64(len(p)) > w.cfg.MaxSize {
+	if w.cfg.MaxSize > 0 && int64(len(p)) > w.cfg.MaxSize-w.size {
 		// Rotation is maintenance: a failure is recorded (and reported by Close or
 		// MaintenanceError) but must not drop the record. Keep appending to the
 		// current file, reopening it if the failed rotation left no active file.
-		if err := w.rotate(); err != nil {
+		if w.name.layout == "" {
+			now = w.rotationTime()
+		}
+		if err := w.rotate(now); err != nil {
 			w.record(err)
 			if w.file == nil {
 				if err := w.open(); err != nil {
 					return 0, err
 				}
 			}
+		} else {
+			maintain = true
 		}
+	}
+	if maintain {
+		w.initialMaintenance = false
+		w.maintain(now)
 	}
 	n, err := w.file.Write(p)
 	w.size += int64(n)
@@ -191,7 +258,8 @@ func (w *Writer) drain() error {
 func (w *Writer) release() {
 	owners.Lock()
 	delete(owners.paths, w.cfg.Filename)
-	delete(owners.files, w)
+	delete(owners.paths, w.path)
+	delete(owners.files, w.path)
 	owners.Unlock()
 }
 

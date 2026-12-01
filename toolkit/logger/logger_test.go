@@ -18,7 +18,8 @@ import (
 )
 
 func TestFullThresholdMatrix(t *testing.T) {
-	for min := logger.TraceLevel; min <= logger.FatalLevel; min++ {
+	levels := []logger.Level{logger.DebugLevel, logger.TraceLevel, logger.InfoLevel, logger.WarnLevel, logger.ErrorLevel, logger.DPanicLevel, logger.PanicLevel, logger.FatalLevel}
+	for index, min := range levels {
 		t.Run(min.String(), func(t *testing.T) {
 			var b bytes.Buffer
 			c := logger.DefaultConfig()
@@ -29,12 +30,12 @@ func TestFullThresholdMatrix(t *testing.T) {
 				t.Fatal(e)
 			}
 			defer l.Close()
-			for event := logger.TraceLevel; event <= logger.FatalLevel; event++ {
-				methods := []func(string, ...logger.Field){l.Trace, l.Debug, l.Info, l.Warn, l.Error, l.DPanic, l.Panic, l.Fatal}
-				methods[int(event)+2](event.String())
+			methods := []func(string, ...logger.Field){l.Debug, l.Trace, l.Info, l.Warn, l.Error, l.DPanic, l.Panic, l.Fatal}
+			for i, event := range levels {
+				methods[i](event.String())
 			}
 			lines := strings.Split(strings.TrimSpace(b.String()), "\n")
-			if len(lines) != int(logger.FatalLevel-min)+1 {
+			if len(lines) != len(levels)-index {
 				t.Fatalf("wrong threshold output: %s", b.String())
 			}
 			for i, line := range lines {
@@ -42,11 +43,46 @@ func TestFullThresholdMatrix(t *testing.T) {
 				if e := json.Unmarshal([]byte(line), &v); e != nil {
 					t.Fatal(e)
 				}
-				if v["level"] != logger.Level(int(min)+i).String() {
+				if v["level"] != levels[index+i].String() {
 					t.Fatal(v)
 				}
 			}
 		})
+	}
+}
+
+func TestNativeDebugAndContextTraceUseCorrectThreshold(t *testing.T) {
+	var out bytes.Buffer
+	cfg := logger.DefaultConfig()
+	cfg.MinLevel, cfg.StacktraceLevel, cfg.Caller = "debug", "trace", true
+	l, err := logger.New(cfg, logger.WithOutput(&out, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	l.Raw().Debug("native debug")
+	ctx := logger.WithIDs(t.Context(), "req", "trace", "span")
+	l.TraceContext(ctx, "context trace", zap.String("password", "hidden"))
+	if err := l.SetMinLevel(logger.TraceLevel); err != nil {
+		t.Fatal(err)
+	}
+	l.Raw().Debug("filtered native debug")
+	l.DebugContext(ctx, "filtered context debug")
+	d := json.NewDecoder(&out)
+	for i, level := range []string{"DEBUG", "TRACE"} {
+		var got map[string]any
+		if err := d.Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got["level"] != level || (got["stack"] != nil) != (i == 1) {
+			t.Fatalf("wrong level or stack: %v", got)
+		}
+		if i == 1 && (got["request_id"] != "req" || got["trace_id"] != "trace" || got["span_id"] != "span" || got["password"] != "[REDACTED]" || !strings.Contains(fmt.Sprint(got["caller"]), "logger_test.go:")) {
+			t.Fatalf("context event missing expected fields: %v", got)
+		}
+	}
+	if d.More() {
+		t.Fatal("DEBUG passed a TRACE threshold")
 	}
 }
 func TestNativeHooksAndTrace(t *testing.T) {

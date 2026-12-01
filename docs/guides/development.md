@@ -60,7 +60,7 @@ func configureWatch(app *forge.App) error {
 | 自定义模块配置 | 模块可实现 `config.ReloadParticipant`，在 `PrepareReload` 准备变更，用 `Commit` / `Rollback` 同步发布或撤销 |
 | `server`、`database`、`redis`、`httpclient`、日志输出等静态字段 | 保存配置后重启，或者先撤销静态改动，再应用同批动态改动 |
 
-开发中可调用 `app.ReloadConfig(ctx)` 手工触发，读取 `app.Config().Version()` 观察成功发布。关闭 App 时由框架先停止 watcher，再关闭模块。独立配置工具可以使用 `dev.Watch(ctx, opts, reload)`，起跑前先加载配置，回调中重新加载完整集合，结束时由调用方 `Close()`。`CloseContext` 用于限制等待时长。
+开发中可调用 `app.ReloadConfig(ctx)` 手工触发，读取 `app.Config().Version()` 观察成功发布。同值覆盖改变来源时也会发布快照，`Source(key)` 会反映新的来源。关闭 App 时由框架先停止 watcher，再关闭模块。独立配置工具可以使用 `dev.Watch(ctx, opts, reload)`，启动前先加载配置，回调中重新加载完整集合，结束时由调用方 `Close()`。`CloseContext` 用于限制等待时长。
 
 ## 排障与验证
 

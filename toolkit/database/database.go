@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -30,11 +29,11 @@ type OpenFunc func(ctx context.Context, cfg Config) (*sql.DB, error)
 
 // Database owns its native database/sql pool. Do not copy it.
 type Database struct {
-	sql      *sql.DB
-	timeout  time.Duration
-	once     sync.Once
-	closed   atomic.Bool
-	closeErr error
+	sql       *sql.DB
+	timeout   time.Duration
+	closed    atomic.Bool
+	closeDone chan struct{}
+	closeErr  error
 }
 
 // Open validates common settings, obtains an owned pool from the opener, and
@@ -74,7 +73,7 @@ func Open(ctx context.Context, cfg Config, opener OpenFunc) (*Database, error) {
 	sqldb.SetMaxIdleConns(cfg.MaxIdleConns)
 	sqldb.SetConnMaxLifetime(lifetime)
 	sqldb.SetConnMaxIdleTime(idle)
-	db := &Database{sql: sqldb, timeout: timeout}
+	db := &Database{sql: sqldb, timeout: timeout, closeDone: make(chan struct{})}
 	if cfg.PingOnStart {
 		if e := db.Ping(ctx); e != nil {
 			return nil, errors.Join(e, db.Close())
@@ -107,6 +106,34 @@ func (d *Database) Ping(ctx context.Context) error {
 
 // Close closes the native pool once and returns a stable, sanitized error.
 func (d *Database) Close() error {
-	d.once.Do(func() { d.closed.Store(true); d.closeErr = safeerr.Wrap("close database", d.sql.Close()) })
-	return d.closeErr
+	return d.CloseContext(context.Background())
+}
+
+// CloseContext starts closing the pool and waits for completion or ctx cancellation.
+// A driver may finish closing after ctx expires. Close can still retrieve
+// the final result, and concurrent callers share the same close operation.
+func (d *Database) CloseContext(ctx context.Context) error {
+	if d.closed.CompareAndSwap(false, true) {
+		if ctx.Done() == nil {
+			d.finishClose()
+		} else {
+			go d.finishClose()
+		}
+	}
+	select {
+	case <-d.closeDone:
+		return d.closeErr
+	default:
+	}
+	select {
+	case <-d.closeDone:
+		return d.closeErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (d *Database) finishClose() {
+	d.closeErr = safeerr.Wrap("close database", d.sql.Close())
+	close(d.closeDone)
 }

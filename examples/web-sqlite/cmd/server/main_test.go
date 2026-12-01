@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/RongStudy/forgeGo/examples/internal/demo"
-	"github.com/RongStudy/forgeGo/examples/internal/web"
 	"github.com/RongStudy/forgeGo/forge"
 	sqlmodule "github.com/RongStudy/forgeGo/forge/modules/database"
 	ginmodule "github.com/RongStudy/forgeGo/forge/modules/gin"
@@ -18,16 +17,16 @@ import (
 )
 
 func TestSQLiteExample(t *testing.T) {
-	a, err := demo.New("../../configs", []forge.Module{sqliteModule(), web.Module()},
+	a, err := demo.New("../../configs", sqliteModules(ginmodule.WithoutListener()),
 		forge.WithEnvironment(config.Test), forge.WithOverrides(map[string]any{
-			"server":   map[string]any{"addr": "127.0.0.1:0"},
-			"database": map[string]any{"dsn": ":memory:", "max_open_conns": 1},
+			"database":         map[string]any{"dsn": ":memory:", "max_open_conns": 1},
+			"database_reports": map[string]any{"dsn": ":memory:", "max_open_conns": 1},
 		}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = a.Shutdown(context.Background()) })
-	ctx := t.Context()
+	ctx := a.Context(t.Context())
 	if err := a.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -36,17 +35,23 @@ func TestSQLiteExample(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
-	engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
+	engine.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/health/ready", nil))
 	var health forge.Health
 	if err := json.Unmarshal(w.Body.Bytes(), &health); err != nil || w.Code != http.StatusOK || !health.Ready {
 		t.Fatalf("unexpected readiness response: %d %s (%v)", w.Code, w.Body.String(), err)
 	}
-	found := false
+	readyPools := make(map[string]bool)
 	for _, c := range health.Components {
-		found = found || c == (forge.Probe{Name: "database", Ready: true, Required: true})
+		readyPools[c.Name] = c.Ready && c.Required && c.Status == forge.ProbePassed
 	}
-	if !found {
-		t.Fatal("missing SQLite probe in HTTP response")
+	if !readyPools["database"] || !readyPools["database_reports"] {
+		t.Fatalf("missing ready SQLite pools: %+v", health.Components)
+	}
+	w = httptest.NewRecorder()
+	engine.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/database/totals", nil))
+	var totals struct{ Primary, Reports, Total int }
+	if err := json.Unmarshal(w.Body.Bytes(), &totals); err != nil || w.Code != http.StatusOK || totals.Primary != 2 || totals.Reports != 3 || totals.Total != 5 {
+		t.Fatalf("unexpected totals response: %d %s (%v)", w.Code, w.Body.String(), err)
 	}
 	db, err := gormmodule.Get(a)
 	if err != nil || db.Dialector.Name() != "sqlite" {
@@ -62,6 +67,10 @@ func TestSQLiteExample(t *testing.T) {
 	if native, err := sqlmodule.Get(a); err != nil || native != pool {
 		t.Fatal("SQL-only getter returned a different pool", err)
 	}
+	reports, err := sqlmodule.GetNamed(a, reportsConnection)
+	if err != nil || reports == pool {
+		t.Fatal("expected a separate reports pool", err)
+	}
 	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec("CREATE TABLE example (value INTEGER NOT NULL)").Error; err != nil {
 			return err
@@ -74,10 +83,11 @@ func TestSQLiteExample(t *testing.T) {
 	if err := pool.QueryRowContext(ctx, "SELECT value FROM example").Scan(&value); err != nil || value != 42 {
 		t.Fatal("SQL did not observe the committed GORM transaction", err)
 	}
+	ctx.Debug("verified SQLite example")
 	if err := a.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if pool.PingContext(ctx) == nil {
-		t.Fatal("shutdown did not close SQLite")
+	if pool.PingContext(ctx) == nil || reports.PingContext(ctx) == nil {
+		t.Fatal("shutdown did not close both SQLite pools")
 	}
 }

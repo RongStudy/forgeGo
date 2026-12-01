@@ -156,10 +156,38 @@ func TestModuleRejectsConfigAndDoesNotPublishPartialRegistry(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	_, preflightErr := forge.Preflight(t.Context(), nil, forge.WithConfigDir(root), forge.WithEnvironment(config.Test), forge.WithModules(New()))
+	var detail *config.Error
+	if !errors.As(preflightErr, &detail) || detail.Kind != config.ErrValidation || detail.Path != "httpclient.services.zz.credential_binding" || detail.Source != filepath.Join(root, "base/services/zz.toml") {
+		t.Fatalf("expected source-aware preflight error, got %v", preflightErr)
+	}
 	if e = app.Start(t.Context()); e == nil || !strings.Contains(e.Error(), "zz.toml") || !strings.Contains(e.Error(), "credential_binding") {
 		t.Fatalf("missing binding: %v", e)
 	}
 	if _, e := RegistryFrom(app); !errors.Is(e, forge.ErrResourceUnavailable) {
 		t.Fatalf("published partial registry: %v", e)
+	}
+}
+
+func TestPreflightValidatesHTTPBindingWithoutLoadingCredentials(t *testing.T) {
+	root := t.TempDir()
+	writeConfig(t, root, "base/httpclient.toml", "[httpclient]\nenabled=true")
+	writeConfig(t, root, "base/services/catalog.toml", "base_url='https://catalog.example/'\ncredential_binding='catalog'")
+	mod := New(WithCredentialBinding("catalog", CredentialBinding{
+		AllowedOrigins: []string{"https://catalog.example"},
+		Authenticator: hc.Bearer(func(context.Context) (string, error) {
+			t.Fatal("preflight resolved credentials")
+			return "", nil
+		}),
+	}), WithClientOptions("catalog", hc.WithRoundTripper(moduleTransport(func(*http.Request) (*http.Response, error) {
+		t.Fatal("preflight sent a request")
+		return nil, nil
+	}))))
+	if _, err := forge.Preflight(t.Context(), nil, forge.WithConfigDir(root), forge.WithEnvironment(config.Test), forge.WithModules(mod)); err != nil || mod.registry != nil {
+		t.Fatalf("preflight did not remain offline: %v", err)
+	}
+	if _, err := forge.Preflight(t.Context(), nil, forge.WithConfigDir(root), forge.WithEnvironment(config.Test), forge.WithModules(New()),
+		forge.WithOverrides(map[string]any{"httpclient": map[string]any{"enabled": false}})); err != nil {
+		t.Fatalf("preflight checked the disabled adapter's bindings: %v", err)
 	}
 }

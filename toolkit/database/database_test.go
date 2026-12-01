@@ -16,6 +16,7 @@ import (
 type connector struct {
 	closed, pings atomic.Int32
 	ping          func(context.Context) error
+	close         func()
 	closeErr      error
 }
 
@@ -30,7 +31,13 @@ type conn struct{ c *connector }
 
 func (c conn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unexpected query") }
 func (c conn) Begin() (driver.Tx, error)           { return nil, errors.New("unexpected transaction") }
-func (c conn) Close() error                        { c.c.closed.Add(1); return c.c.closeErr }
+func (c conn) Close() error {
+	c.c.closed.Add(1)
+	if c.c.close != nil {
+		c.c.close()
+	}
+	return c.c.closeErr
+}
 func (c conn) Ping(ctx context.Context) error {
 	c.c.pings.Add(1)
 	if c.c.ping != nil {
@@ -83,6 +90,48 @@ func TestPoolPingAndClose(t *testing.T) {
 	}
 	if _, err := db.SQLDB(); !errors.Is(err, ErrClosed) {
 		t.Fatal(err)
+	}
+}
+
+func TestCloseContextTimeoutPreservesFinalResult(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	defer finish()
+	closeErr := errors.New("driver close failure")
+	spy := &connector{closeErr: closeErr, close: func() {
+		close(started)
+		<-release
+	}}
+	db, err := Open(t.Context(), enabled(), func(context.Context, Config) (*sql.DB, error) {
+		return sql.OpenDB(spy), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- db.CloseContext(ctx) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("driver close did not start")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected canceled wait, got %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("CloseContext waited on the driver after cancellation")
+	}
+	if _, err := db.SQLDB(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("pool remains accessible during close: %v", err)
+	}
+	finish()
+	if err := db.Close(); !errors.Is(err, closeErr) || spy.closed.Load() != 1 {
+		t.Fatalf("expected one driver close with its final error, got %d and %v", spy.closed.Load(), err)
 	}
 }
 

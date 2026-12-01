@@ -19,9 +19,16 @@ type Module struct{ *module }
 
 // New constructs an unopened GORM/MySQL module. Use the gorm package's getters.
 func New() *Module {
-	return &Module{gormmodule.New(mysqlpool.OpenPool, func(_ context.Context, pool *sql.DB) gorm.Dialector {
-		return mysql.New(mysql.Config{Conn: pool, SkipInitializeWithVersion: true})
-	})}
+	return &Module{gormmodule.New(mysqlpool.OpenPool, dialector)}
+}
+
+// NewNamed constructs an unopened, named MySQL pool with strict DSN validation.
+func NewNamed(connection string) *Module {
+	return &Module{gormmodule.NewNamed(connection, mysqlpool.OpenPool, dialector)}
+}
+
+func dialector(_ context.Context, pool *sql.DB) gorm.Dialector {
+	return mysql.New(mysql.Config{Conn: pool, SkipInitializeWithVersion: true})
 }
 
 type mysqlConfig struct{ gormmodule.Config }

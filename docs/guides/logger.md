@@ -2,7 +2,7 @@
 
 [返回使用指南](README.md)
 
-`forge/modules/logger` 初始化并持有 `toolkit/logger.Logger`。在 `forge.WithModules` 中注册 `logmodule.New()`，业务从已初始化的 App 调用 `logmodule.Get(app)`。名称和配置段均为 `logger`。模块添加 `service` 和 `environment` 字段，并把 `app.Log` 事件转发到日志模块。模块未启用或尚未发布时，`app.Log` 使用当前 App 的 fallback logger。
+在 `forge.WithModules` 中注册 `logmodule.New()`。在请求、任务或命令的入口用 `app.Context(parent)` 创建 `forge.Context`，业务就可以直接调用 `ctx.Debug()`、`ctx.Trace()` 和其他日志方法。模块名与配置段均为 `logger`。日志自动添加 `service`、`environment` 和 Context 中已有的请求及追踪 ID。模块未启用或尚未发布时，使用当前 App 的 fallback logger。
 
 ## 记录结构化事件
 
@@ -10,36 +10,26 @@
 package audit
 
 import (
-	"context"
+	"log/slog"
 
 	"github.com/RongStudy/forgeGo/forge"
-	logmodule "github.com/RongStudy/forgeGo/forge/modules/logger"
-	logkit "github.com/RongStudy/forgeGo/toolkit/logger"
-	"go.uber.org/zap"
 )
 
-func ItemLoaded(ctx context.Context, app *forge.App, id string) error {
-	l, err := logmodule.Get(app)
-	if err != nil {
-		return err
-	}
-	l = l.Named("catalog").With(zap.String("component", "repository")).WithContext(ctx)
-	l.Info("item loaded", zap.String("item_id", id))
-	l.Lazy(logkit.DebugLevel, "query plan sampled", func() []logkit.Field {
-		return []logkit.Field{zap.String("item_id", id)}
-	})
-	return nil
+func ItemLoaded(ctx forge.Context, id string) {
+	ctx.Debug("loading item", slog.String("item_id", id))
+	ctx.Trace("item lookup finished", slog.String("component", "repository"))
+	ctx.Info("item loaded", slog.String("item_id", id))
 }
 ```
 
-`With`、`Named`、`WithContext` 返回派生 logger，共享输出和级别。`Enabled(level)` 可在计算昂贵字段前判断阈值。`Raw()` 返回 `*zap.Logger`，适合接入接受原生 Zap 的库。Toolkit 的 `DPanic`、`Panic`、`Fatal` 和默认 Raw hook 都只记录事件，进程退出由调用方负责。[请求关联](logcontext.md)
+Gin handler 可用 `ctx := app.Context(c.Request.Context())`，再把同一个 `ctx` 传给 SQL、GORM 或 HTTP 客户端。普通日志调用不需要 `logmodule.Get`、`Named`、`With` 或 `WithContext`。需要接入接受原生 Zap 的库时，使用 `logmodule.Get(app)` 获取 Toolkit logger，再用 `Raw()`。`DPanic`、`Panic` 和 `Fatal` 调用只记录事件。[Forge Context](app.md#统一请求与任务-context) · [请求关联](logcontext.md)
 
 ## 配置 `logger.toml`
 
 | `[logger]` 字段 | 默认值 | 用途 |
 |---|---|---|
 | `enabled` | `true` | 注册后默认启用 |
-| `min_level` | `info` | `trace` → `debug` → `info` → `warn` → `error` → `dpanic` → `panic` → `fatal`，输出大于等于阈值的日志 |
+| `min_level` | `info` | `debug` → `trace` → `info` → `warn` → `error` → `dpanic` → `panic` → `fatal`。`debug` 输出全部，`trace` 过滤 DEBUG |
 | `format` | `json` | 可选 `console`，本地阅读方便 |
 | `output` | `stdout` | `stdout`、`stderr`、`file` 或 `both`。`both` 为 stdout 和文件 |
 | `caller` | `false` | 追加代码调用点 |
@@ -54,21 +44,33 @@ output = "both"
 min_level = "info"
 
 [logger.file]
-filename = "./logs/app.log"
-max_size_mb = 100
+filename = "./logs/app-{YmdH}.log"
+max_size_mb = 0
 max_backups = 10
 max_age_days = 7
 compress = true
 local_time = false
 ```
 
-文件路径相对于进程工作目录。默认文件参数为 `100` MB、保留 `10` 个备份和 `7` 天，压缩及本地轮转时间均默认关闭。保留数或天数设置 `0` 会取消对应限制。轮转和压缩同步执行，正在触发轮转的写入会承担相应延迟。同一活动文件应只有一个写入拥有者。
+文件路径相对于进程工作目录。模板占位写在文件名中。以 UTC 2026 年 11 月 27 日 14 时为例。
+
+| `filename` | 实际文件名 | 轮转粒度 |
+|---|---|---|
+| `./logs/app-{YmdH}.log` | `app-2026112714.log` | 小时 |
+| `./logs/app-{Ymd}.log` | `app-20261127.log` | 天 |
+| `./logs/app-{Ym}.log` | `app-202611.log` | 月 |
+| `./logs/app-{Y-m-d-H}.log` | `app-2026-11-27-14.log` | 小时。也支持 `{Y-m-d}`、`{Y-m}` |
+| `./logs/app.log` | `app.log` | 按大小 |
+
+日历轮转在新周期写入第一条日志时执行。使用日历模板时，每次打开 Writer 后的首次写入也会清理和压缩历史文件。`local_time` 默认 `false`，按 UTC 切分。设为 `true` 时使用系统本地时区。同一进程里时钟回拨时继续写当前周期。`logger.timezone` 控制日志记录的时间戳显示。
+
+`max_size_mb` 默认 `100`，配置为正数时允许在同一周期内按大小再分片。采用日历模板时可设为 `0`，仅按时间轮转。`max_backups` 默认保留 `10` 个历史文件，`max_age_days` 默认 `7` 天，任一设为 `0` 取消对应限制。完整周期文件的保留天数从该周期结束起算。压缩和清理在轮转时同步执行。同一日志系列应由单个进程管理。
 
 内置环境绑定为 `FORGE_LOGGER_MIN_LEVEL`、`FORGE_LOGGER_OUTPUT`、`FORGE_LOGGER_FILENAME`。开发热加载支持 `min_level`。同一次变更若包含输出路径等静态字段，整次重载会失败并保留旧级别。进程内也可用 `SetMinLevel` 修改当前 logger 实例。
 
 ## 独立使用
 
-在独立工具中用 `logkit.New(logkit.DefaultConfig())` 创建，持有者在结束时调用 `Close()`。`CloseContext(ctx)` 限制等待文件清理的时间。文件清理可能在超时返回后继续，后续可再调用 `Close()` 等待结果。`WithOutput(stdout, stderr)` 支持传入测试缓冲区或自有输出，输出由调用方负责它的 `Close`。Forge 模块同样接受该选项。
+在独立工具中用 `logkit.New(logkit.DefaultConfig())` 创建，直接调用 `l.DebugContext(ctx, msg)`、`l.TraceContext(ctx, msg)` 或 `l.LogContext(ctx, level, msg)`。持有者在结束时调用 `Close()`。`CloseContext(ctx)` 限制等待文件清理的时间。文件清理可能在超时返回后继续，后续可再调用 `Close()` 等待结果。`WithOutput(stdout, stderr)` 支持传入调用方拥有的输出，Forge 模块也接受该选项。
 
 结构化字段中的已知敏感键会被递归屏蔽。消息、错误字符串和非标准敏感键需要调用方先处理。保留一个可识别的错误类别或业务事件名，通常就足以关联故障。App 管理模块拥有的 logger，handler 和派生 logger 只借用。
 

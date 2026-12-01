@@ -31,6 +31,27 @@ type Option func(*Module)
 // WithRoutes adds a business route callback.
 func WithRoutes(routes Routes) Option { return func(m *Module) { m.routes = append(m.routes, routes) } }
 
+// Handler adapts a handler that receives both the Forge request Context and
+// the native Gin context. Middleware can attach values before it runs.
+func Handler(app *forge.App, handle func(forge.Context, *native.Context)) native.HandlerFunc {
+	return func(c *native.Context) {
+		ctx := app.Context(c.Request.Context())
+		c.Request = c.Request.WithContext(ctx)
+		handle(ctx, c)
+	}
+}
+
+// WithDependencies declares required module names for route dependencies.
+// They initialize before Gin and stop after HTTP has drained.
+func WithDependencies(names ...string) Option {
+	deps := append([]string(nil), names...)
+	return func(m *Module) { m.dependencies = append(m.dependencies, deps...) }
+}
+
+// WithoutListener serves only through the published Gin Engine. Use it for
+// in-process tests or when the caller owns the HTTP server and its lifecycle.
+func WithoutListener() Option { return func(m *Module) { m.withoutListener = true } }
+
 // WithMiddleware replaces the default chain; nil restores the default.
 func WithMiddleware(chain MiddlewareFactory) Option { return func(m *Module) { m.middle = chain } }
 
@@ -41,16 +62,18 @@ func WithShutdownHook(hook ShutdownHook) Option {
 
 // Module owns a Gin engine, network listener, and HTTP Serve goroutine.
 type Module struct {
-	cfg      Config
-	app      *forge.App
-	server   *http.Server
-	listener net.Listener
-	done     chan struct{}
-	alive    atomic.Bool
-	address  atomic.Value
-	routes   []Routes
-	hooks    []ShutdownHook
-	middle   MiddlewareFactory
+	cfg             Config
+	app             *forge.App
+	server          *http.Server
+	listener        net.Listener
+	done            chan struct{}
+	alive           atomic.Bool
+	address         atomic.Value
+	routes          []Routes
+	hooks           []ShutdownHook
+	middle          MiddlewareFactory
+	dependencies    []string
+	withoutListener bool
 }
 
 // New configures an inactive Gin server.
@@ -67,8 +90,8 @@ func New(opts ...Option) *Module {
 // Name is the gin module and resource key.
 func (*Module) Name() string { return "gin" }
 
-// DependsOn declares no hard dependencies; web-only startup is supported.
-func (*Module) DependsOn() []string { return nil }
+// DependsOn returns the hard dependencies declared with WithDependencies.
+func (m *Module) DependsOn() []string { return append([]string(nil), m.dependencies...) }
 
 // OptionalDependsOn starts ingress after installed logger and pools and drains it first.
 func (*Module) OptionalDependsOn() []string {
@@ -78,6 +101,27 @@ func (*Module) OptionalDependsOn() []string {
 // ConfigSpec declares the server section and explicit listen address override.
 func (*Module) ConfigSpec() forge.ConfigSpec {
 	return forge.ConfigSpec{Section: "server", Schema: Config{}, Defaults: DefaultConfig(), Env: []config.EnvBinding{{Name: "FORGE_SERVER_ADDR", Key: "server.addr"}}}
+}
+
+// Preflight checks the configured mode against Gin's process-wide setting.
+func (*Module) Preflight(ctx context.Context, a *forge.App) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	snapshot := a.Config()
+	var cfg Config
+	if err := snapshot.Decode("server", &cfg); err != nil {
+		return err
+	}
+	return checkMode(snapshot, cfg.Mode)
+}
+
+func checkMode(snapshot *config.Snapshot, mode string) error {
+	if mode == "" || native.Mode() == mode {
+		return nil
+	}
+	return fmt.Errorf("server.mode must match Gin process mode; set GIN_MODE before startup: %w",
+		&config.Error{Kind: config.ErrValidation, Path: "server.mode", Source: snapshot.Source("server.mode")})
 }
 
 // Init builds middleware/routes and prepares an http.Server without listening.
@@ -93,11 +137,12 @@ func (m *Module) Init(ctx context.Context, a *forge.App) (result error) {
 		return err
 	}
 	m.app = a
-	if err := a.Config().Decode("server", &m.cfg); err != nil {
+	snapshot := a.Config()
+	if err := snapshot.Decode("server", &m.cfg); err != nil {
 		return err
 	}
-	if m.cfg.Mode != "" && native.Mode() != m.cfg.Mode {
-		return fmt.Errorf("server.mode must match Gin process mode; set GIN_MODE before startup")
+	if err := checkMode(snapshot, m.cfg.Mode); err != nil {
+		return err
 	}
 	e := native.New()
 	// Gin's automatic redirects run before middleware and honor forwarded
@@ -147,6 +192,10 @@ func (m *Module) Init(ctx context.Context, a *forge.App) (result error) {
 
 // Start binds synchronously so listen failure rolls back earlier modules.
 func (m *Module) Start(ctx context.Context) error {
+	if m.withoutListener {
+		m.alive.Store(true)
+		return nil
+	}
 	l, err := (&net.ListenConfig{}).Listen(ctx, m.cfg.Network, m.cfg.Addr)
 	if err != nil {
 		return fmt.Errorf("bind HTTP listener: %w", err)
@@ -169,12 +218,15 @@ func (m *Module) Start(ctx context.Context) error {
 // Started logs the bound address after Forge releases its lifecycle lock, so a
 // blocked log sink cannot stall startup rollback or Shutdown.
 func (m *Module) Started(ctx context.Context) {
-	m.app.Log(ctx, slog.LevelInfo, "HTTP listener started", slog.String("addr", m.Address()))
+	if !m.withoutListener {
+		m.app.Log(ctx, slog.LevelInfo, "HTTP listener started", slog.String("addr", m.Address()))
+	}
 }
 
 // Stop drains HTTP requests, forces Close on deadline, and waits for Serve.
 func (m *Module) Stop(ctx context.Context) error {
 	if m.listener == nil {
+		m.alive.Store(false)
 		return nil
 	}
 	d, _ := time.ParseDuration(m.cfg.ShutdownTimeout)

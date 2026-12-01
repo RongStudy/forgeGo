@@ -232,8 +232,8 @@ type PreparedChange interface {
 type Level int8
 
 const (
-    TraceLevel Level = -2
-    DebugLevel Level = -1
+    DebugLevel Level = -2
+    TraceLevel Level = -1
     InfoLevel  Level = 0
     WarnLevel  Level = 1
     ErrorLevel Level = 2
@@ -245,17 +245,15 @@ const (
 
 过滤规则只有一个：`eventLevel >= minLevel` 时输出，否则丢弃。
 
-| min_level | TRACE | DEBUG | INFO | WARN | ERROR |
+| min_level | DEBUG | TRACE | INFO | WARN | ERROR |
 |---|---:|---:|---:|---:|---:|
-| `trace` | 输出 | 输出 | 输出 | 输出 | 输出 |
-| `debug` | 丢弃 | 输出 | 输出 | 输出 | 输出 |
+| `debug` | 输出 | 输出 | 输出 | 输出 | 输出 |
+| `trace` | 丢弃 | 输出 | 输出 | 输出 | 输出 |
 | `info` | 丢弃 | 丢弃 | 输出 | 输出 | 输出 |
 | `warn` | 丢弃 | 丢弃 | 丢弃 | 输出 | 输出 |
 | `error` | 丢弃 | 丢弃 | 丢弃 | 丢弃 | 输出 |
 
-注意：TRACE 比 DEBUG 更低。配置 `min_level = "trace"` 并不会屏蔽 DEBUG；若希望屏蔽 TRACE，应设置 `min_level = "debug"`。
-
-Zap 的默认级别集合不包含 TRACE，因此必须显式实现 TRACE 映射。推荐实现自定义 LevelEnabler 或包装层，并用 `atomic.Int32`（或等效原子类型）保存阈值。不得仅靠字符串比较实现运行期过滤，也不得在 `Trace()` 方法中绕过 Core 的过滤。
+Zap 使用自己的 DEBUG 数值。Toolkit 用单独的级别映射计算 TRACE 与 DEBUG 的过滤和堆栈阈值，原生 Zap 的 `Debug` 继续编码为 DEBUG。
 
 ### 4.3 Logger API
 
@@ -298,8 +296,8 @@ caller = true
 stacktrace_level = "error"
 
 [logger.file]
-filename = "./logs/app.log"
-max_size_mb = 100
+filename = "./logs/app-{YmdH}.log"
+max_size_mb = 0
 max_backups = 10
 max_age_days = 7
 compress = true
@@ -311,17 +309,17 @@ local_time = false
 - `min_level`：最低输出级别，必须支持 trace/debug/info/warn/error。
 - `format`：console 适合开发，json 适合生产日志采集；生产默认 json。
 - `output`：输出目的地。
-- `filename`：仅在 file/both 时要求。
-- `max_size_mb`：单个日志文件大小阈值。
+- `filename` 在 file/both 时必填，可使用 `{YmdH}`、`{Ymd}`、`{Ym}` 分别按小时、天、月轮转。
+- `max_size_mb` 控制单文件大小。采用日历模板时可用 `0` 关闭按大小分片。
 - `max_backups`：历史文件数量上限。
 - `max_age_days`：历史文件保留时间。
 - `compress`：是否压缩轮转文件。
 
 ### 4.5 轮转与并发注意事项
 
-在 `toolkit/logger/internal/rotatewriter` 实现文件轮转层，而非重写结构化日志系统。支持大小轮转、备份数量、保留天数、gzip、Sync 和幂等 Close；Close 后 Write 返回明确错误。所有文件操作由 Mutex 保护，不创建任何后台 Goroutine。
+`toolkit/logger/internal/rotatewriter` 支持大小及日历轮转、备份数量、保留天数、gzip、Sync 和幂等 Close。日历轮转在新周期第一条日志写入时切换文件。所有文件操作由互斥锁保护。
 
-Write 仅在轮转时同步执行清理和压缩，不在每条记录上扫描历史。gzip 先写临时文件，完整关闭并 Sync 后原子重命名为 .gz，最后删除源文件；失败必须保留源日志。维护失败不能破坏当前日志写入，内部保留错误并在 Close 返回尚未报告的维护错误。第一版接受同步维护延迟，未来异步实现必须另行设计 stop/done、有界队列和等待退出。
+Write 在轮转时同步执行清理和压缩。使用日历模板时，打开 Writer 后的首次写入也维护历史文件，以处理进程停机期间结束的周期。gzip 先写临时文件，完整关闭并 Sync 后原子重命名为 .gz，最后删除源文件；失败必须保留源日志。维护失败不能破坏当前日志写入，内部保留错误并在 Close 返回尚未报告的维护错误。第一版接受同步维护延迟，未来异步实现必须另行设计 stop/done、有界队列和等待退出。
 
 - 不允许多个 Logger/RotatingWriter 实例同时写同一个路径；不支持多进程共享文件。不依赖 Lumberjack、不维护其 Fork。
 - 同一进程内 Logger 初始化应集中管理，避免重复实例。

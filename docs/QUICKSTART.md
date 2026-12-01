@@ -4,8 +4,7 @@
 
 ## 应用装配
 
-从 [`examples/web-only/cmd/server`](../examples/web-only/cmd/server) 复制可编译的业务入口，
-保留两个 `watch_*.go` 构建文件。导入根模块的 `forge`、`forge/modules/gin` 与 `forge/modules/logger`。
+复制完整的 [`examples/web-only/cmd/server`](../examples/web-only/cmd/server) 目录。`main.go` 负责装配和启动，`router.go` 注册路由，`controller.go` 处理接口请求。保留两个 `watch_*.go` 构建文件。导入根模块的 `forge`、`forge/modules/gin` 与 `forge/modules/logger`。
 业务项目不需要导入数据库和 Redis 适配器，除非它确实使用它们。
 
 1. 在 main 创建 `ginmodule.New(ginmodule.WithRoutes(register))`，回调接收 `*forge.App` 与 `*gin.Engine`。
@@ -48,7 +47,7 @@ GORM 请求使用 `db.WithContext(c.Request.Context())`，纯 SQL 用 `QueryCont
 - **GORM**：注册 `forge/modules/gorm.New(opener, dialect)`。`dialect` 接收启动 context 和已经配置的 `*sql.DB`，例如 `func(_ context.Context, pool *sql.DB) gorm.Dialector { return gormlite.OpenDB(pool) }`。应绑定到这个池，不要再用 DSN 建第二个池；方言如果在初始化阶段做 I/O，须保证它有界。可运行代码见 [SQLite 示例](../examples/web-sqlite/cmd/server/main.go)。使用 MySQL 时，也可以直接注册 `forge/modules/gorm/mysql.New()`，访问器仍用 `forge/modules/gorm`。
 - **其他原生客户端**：无需让 `pgxpool` 或非 SQL 数据库经过 `database/sql`。实现自己的 [`forge.Module`](../forge/module.go) 来初始化、发布和关闭原生资源即可，不必改 Forge 核心。
 
-纯 SQL 和 GORM 适配器使用同一个 `[database]` 配置段和 `database` 模块名，一个 App 只注册其中一种。驱动和方言在 Go 代码里显式选择，不在 TOML 里选；`dsn` 可由 `FORGE_DATABASE_DSN` 注入，是否必填取决于 opener。数据库配置变更须重启。Forge 不自动迁移表。
+默认的纯 SQL 和 GORM 适配器使用同一个 `[database]` 配置段和 `database` 模块名。多个连接用 `NewNamed` 和独立配置段注册。驱动和方言在 Go 代码里选择。`dsn` 可由 `FORGE_DATABASE_DSN` 注入，是否必填取决于 opener。配置变更须重启，业务负责迁移表。[命名数据库配置](guides/database.md#同一-app-使用多个连接)
 
 **从旧版迁移**：将 `forge/modules/gorm.New()` 改为导入 `forge/modules/gorm/mysql` 后调用 `mysql.New()`，并从 `database.toml`、环境覆盖文件或程序化覆盖中删除 `driver = "mysql"`。保留 DSN、池参数和 `gorm.Get` / `gorm.SQLDB` 用法；直接用 Toolkit 的调用改为 `database.Open(ctx, cfg, mysql.OpenPool)`，用 `SQLDB()` 取原生池。需要 GORM 原生句柄的 Forge 应用改用上述 GORM 适配器。
 

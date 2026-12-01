@@ -2,7 +2,7 @@
 
 `New(DefaultConfig())` creates JSON/stdout logging. Import native `zap` fields;
 `With`/`Named` share resources and an atomic minimum level. Only the owner closes.
-Levels are TRACE < DEBUG < INFO < WARN < ERROR < DPANIC < PANIC < FATAL;
+Levels are DEBUG < TRACE < INFO < WARN < ERROR < DPANIC < PANIC < FATAL;
 events emit iff `event >= minimum`. `Lazy` constructs fields after filtering.
 Fatal/Panic/DPanic (including Raw's default hooks) only log; callers own exit policy.
 Do not replace Raw hooks with process-terminating hooks inside libraries.
@@ -18,9 +18,15 @@ again to wait for final cleanup. A borrowed stream's owner must unblock any
 write already in progress. New logging after Close is a no-op; SetMinLevel
 returns ErrClosed. Derived loggers must not Close the owner.
 
-The internal RotatingWriter uses only synchronous file operations under Mutex.
-Rotation closes/renames/opens the file, applies retention, then compresses retained
-backups through a temp file + atomic rename before deleting the source. It has
+The internal RotatingWriter uses synchronous file operations. `app-{YmdH}.log`,
+`app-{Ymd}.log`, and `app-{Ym}.log` rotate hourly, daily, and monthly respectively.
+Calendar rotation happens on the first write in the new period. Plain filenames
+use size rotation. Set `max_size_mb = 0` with a calendar template for time-only
+rotation. Calendar filenames use UTC by default or machine-local time with
+`local_time = true`. See the [logger guide](../../docs/guides/logger.md).
+Rotation applies retention, then compresses retained backups through a temp file
+and atomic rename before deleting the source. Calendar mode also runs this
+maintenance on the first write after opening the writer. It has
 no background goroutines and does not depend on Lumberjack. Rotation adds latency
 to the triggering Write intentionally. Cleanup failures preserve the active append
 and are returned by Close (or explicitly drained by its internal diagnostic API).
@@ -33,7 +39,8 @@ Circular references and excessively deep values are replaced with a safe placeho
 Caller and stack settings apply through both the Toolkit methods and `Raw()`;
 Zap namespaces retain their scope, including across `With` calls.
 Free-form messages/errors must already be sanitized; no logger can infer all secrets
-inside arbitrary strings. WithIDs/WithContext attach request_id/trace_id/span_id.
+inside arbitrary strings. `InfoContext`, `DebugContext`, `TraceContext`, and
+`LogContext` attach request_id/trace_id/span_id from the supplied Context.
 
 Run `go test -race ./toolkit/logger/...` for all level combinations, native TRACE,
 non-terminating hooks, rotation, retention, compression/failure recovery and concurrency.

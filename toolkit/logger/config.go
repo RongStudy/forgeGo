@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/RongStudy/forgeGo/toolkit/config"
+	"github.com/RongStudy/forgeGo/toolkit/logger/internal/rotatewriter"
 )
 
 // FileConfig configures a single-process rotating destination.
@@ -63,8 +64,15 @@ func (c Config) Validate() error {
 		if c.File.Filename == "" {
 			return bad("file.filename", "is required")
 		}
-		if c.File.MaxSizeMB <= 0 || c.File.MaxSizeMB > 1024*1024 {
-			return bad("file.max_size_mb", "must be between 1 and 1048576")
+		calendar, err := rotatewriter.ValidateFilename(c.File.Filename)
+		if err != nil {
+			return bad("file.filename", err.Error())
+		}
+		if c.File.MaxSizeMB < 0 || c.File.MaxSizeMB > 1024*1024 {
+			return bad("file.max_size_mb", "must be between 0 and 1048576")
+		}
+		if c.File.MaxSizeMB == 0 && !calendar {
+			return bad("file.max_size_mb", "must be positive for a fixed filename")
 		}
 		if c.File.MaxBackups < 0 || c.File.MaxAgeDays < 0 {
 			return bad("file", "retention limits must be non-negative")

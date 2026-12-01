@@ -109,7 +109,7 @@ func Load(ctx context.Context, app *forge.App, id string) (Item, error) {
 
 ## 身份与扩展
 
-- 用 `WithCredentialBinding("catalog-reader", binding)` 注册凭据。`binding` 需要允许的 origins 和认证器或签名器。服务文件写 `credential_binding = "catalog-reader"`。真实 token 从业务密钥源提供给 `Bearer(TokenFunc)`。工具包也提供 `Basic`、`HeaderAPIKey`、`QueryAPIKey` 以及签名接口。
+- 用 `WithCredentialBinding("catalog-reader", binding)` 注册凭据。`binding` 需要允许的 origins 和认证器或签名器。服务文件写 `credential_binding = "catalog-reader"`。`forge.Preflight` 可检查绑定名是否已注册。请求执行时，`Bearer(TokenFunc)` 从业务密钥源取得 token。工具包也提供 `Basic`、`HeaderAPIKey`、`QueryAPIKey` 以及签名接口。
 - 客户端证书和私钥使用绝对路径，并在同一配置层成对配置。证书身份应限制到明确的 origin。自定义 CA 使用 `root_ca_file`。
 - `WithClientOptions(name, ...)` 为已有客户端添加 `WithObserver`、`WithAttemptMiddleware` 或其它 Toolkit 选项。日志默认关闭。Forge 在启用日志时接入 `app.Log`，优先使用有界的业务标签并避免记录正文、凭据或完整 URL。[应用扩展和 TLS 配置](../toolkit/httpclient-implementation.md) · [HTTP 限速与熔断](resilience.md)
 

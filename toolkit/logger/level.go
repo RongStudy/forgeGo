@@ -5,16 +5,18 @@ package logger
 import (
 	"errors"
 	"strings"
+
+	"go.uber.org/zap/zapcore"
 )
 
 // Level orders events by severity. Events are emitted when event >= minimum.
 type Level int8
 
 const (
-	// TraceLevel is more verbose than DebugLevel.
-	TraceLevel Level = iota - 2
 	// DebugLevel records debugging events.
-	DebugLevel
+	DebugLevel Level = iota - 2
+	// TraceLevel ranks above DebugLevel and below InfoLevel.
+	TraceLevel
 	// InfoLevel records ordinary operational events.
 	InfoLevel
 	// WarnLevel records warnings.
@@ -60,6 +62,30 @@ func (l Level) String() string {
 	if !l.valid() {
 		return "INVALID"
 	}
-	return [...]string{"TRACE", "DEBUG", "INFO", "WARN", "ERROR", "DPANIC", "PANIC", "FATAL"}[int(l)+2]
+	return [...]string{"DEBUG", "TRACE", "INFO", "WARN", "ERROR", "DPANIC", "PANIC", "FATAL"}[int(l)+2]
 }
-func (l Level) valid() bool { return l >= TraceLevel && l <= FatalLevel }
+func (l Level) valid() bool { return l >= DebugLevel && l <= FatalLevel }
+
+// Keep standard Zap levels intact for native callers. Zap's unused -2 is
+// the encoding for TRACE. Filtering must compare Toolkit ranks, not Zap codes.
+func (l Level) zapLevel() zapcore.Level {
+	switch l {
+	case DebugLevel:
+		return zapcore.DebugLevel
+	case TraceLevel:
+		return zapcore.Level(-2)
+	default:
+		return zapcore.Level(l)
+	}
+}
+
+func fromZapLevel(l zapcore.Level) Level {
+	switch l {
+	case zapcore.DebugLevel:
+		return DebugLevel
+	case zapcore.Level(-2):
+		return TraceLevel
+	default:
+		return Level(l)
+	}
+}

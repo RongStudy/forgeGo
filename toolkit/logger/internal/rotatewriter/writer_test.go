@@ -3,6 +3,7 @@ package rotatewriter
 import (
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -121,6 +122,79 @@ func TestMaintenanceFailureKeepsAppendAndReports(t *testing.T) {
 	}
 	if e := w2.Close(); !errors.Is(e, sentinel) {
 		t.Fatalf("unreported maintenance lost: %v", e)
+	}
+}
+
+func TestSlowMaintenanceReservesOnlyItsBackup(t *testing.T) {
+	w := newTestWriter(t, Config{MaxBackups: 1})
+	other := newTestWriter(t, Config{})
+	writeRecord(t, w, "12345678")
+	writeRecord(t, w, "abcdefgh")
+	files, err := w.backups()
+	if err != nil || len(files) != 1 {
+		t.Fatalf("want one backup, got %v (%v)", files, err)
+	}
+	backup := files[0].path
+	alias := filepath.Join(t.TempDir(), "alias.log")
+	if err := os.Link(backup, alias); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+
+	entered := make(chan string, 1)
+	release := make(chan struct{})
+	w.remove = func(path string) error {
+		entered <- path
+		<-release
+		return os.Remove(path)
+	}
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := w.Write([]byte("ijklmnop"))
+		writeDone <- err
+	}()
+	defer func() {
+		close(release)
+		if err := <-writeDone; err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case path := <-entered:
+		if path != backup {
+			t.Fatalf("maintaining %s, want %s", path, backup)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("did not reach backup maintenance")
+	}
+
+	operations := make(chan error, 1)
+	operationsDone := make(chan struct{})
+	t.Cleanup(func() { <-operationsDone })
+	go func() {
+		defer close(operationsDone)
+		if err := other.Close(); err != nil {
+			operations <- err
+			return
+		}
+		for _, path := range []string{backup, alias} {
+			opened, err := New(Config{Filename: path, MaxSize: 8})
+			if opened != nil {
+				_ = opened.Close()
+			}
+			if !errors.Is(err, ErrOwned) {
+				operations <- fmt.Errorf("open %s returned %v, want ErrOwned", path, err)
+				return
+			}
+		}
+		operations <- nil
+	}()
+	select {
+	case err := <-operations:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("independent writer operations blocked on backup maintenance")
 	}
 }
 

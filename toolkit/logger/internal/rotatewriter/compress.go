@@ -16,7 +16,7 @@ func (w *Writer) compressBackups() error {
 	var errs []error
 	for _, file := range files {
 		if !file.compressed {
-			if err := compress(file.path); err != nil {
+			if err := maintainBackup(file.path, compress); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -46,13 +46,23 @@ func compress(source string) error {
 	if err := errors.Join(copyErr, inputErr, gzErr, syncErr, closeErr); err != nil {
 		return err
 	}
-	if _, err := os.Lstat(source + ".gz"); err == nil {
+	if err := publishCompressed(name, source+".gz"); err != nil {
+		return err
+	}
+	return os.Remove(source)
+}
+
+func publishCompressed(temp, path string) error {
+	// Serialize publishing with writers opening or rotating the destination.
+	owners.Lock()
+	defer owners.Unlock()
+	if owners.paths[path] != nil || owners.maintenance[path] != nil {
+		return ErrOwned
+	}
+	if _, err := os.Lstat(path); err == nil {
 		return errors.New("compressed log backup already exists")
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.Rename(name, source+".gz"); err != nil {
-		return err
-	}
-	return os.Remove(source)
+	return os.Rename(temp, path)
 }

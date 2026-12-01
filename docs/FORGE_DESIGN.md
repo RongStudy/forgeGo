@@ -396,7 +396,7 @@ trusted_proxies = []
 
 ## 8. Logger Module
 
-Logger Module 负责读取 `logger.toml`，创建 Toolkit Logger，将它注册进 App Container，并在 Stop 阶段 Flush/Close。Toolkit 文件输出使用同步、无后台 Goroutine 的自有 RotatingWriter；Stop 必须完整关闭 Writer 并聚合尚未报告的维护错误，不依赖 Lumberjack 或无法停止的第三方后台任务。
+Logger Module 负责读取 `logger.toml`，创建 Toolkit Logger 并在 Stop 阶段关闭。业务在入口调用 `app.Context(parent)` 后，可以使用 `ctx.Debug`、`ctx.Trace` 等方法，原生数据库和 HTTP API 也接受该 Context。文件输出同步执行大小或日历轮转，关闭时聚合尚未报告的维护错误。
 
 要求：
 
@@ -414,7 +414,7 @@ Logger Module 负责读取 `logger.toml`，创建 Toolkit Logger，将它注册�
 职责：
 
 - `forge/modules/database` 接收业务提供的 opener，管理底层 `*sql.DB`。`forge/modules/gorm` 可再接收显式方言，并绑定到同一个池，暴露 `*gorm.DB` 和 `*sql.DB`。
-- 两种选项都管理 `[database]`；每个 App 只注册其中一种。`enabled=false` 不调用 opener。DSN 不是驱动选择器，具体驱动和方言只由程序装配决定。
+- 两种默认选项使用 `[database]`。同一 App 可以通过 `NewNamed` 注册多个独立的 `[database_<name>]` 连接。`enabled=false` 时跳过 opener。具体驱动和方言由程序装配决定。
 - 两种选项都支持启动 Ping、readiness、失败回滚和 Stop 时关闭池。MySQL 通过独立包 `forge/modules/gorm/mysql` 选择；Forge Core 不导入其中任何适配器。
 - 不用 `database/sql` 的客户端可通过业务自定义 Module 接入。
 
@@ -521,7 +521,7 @@ App 提供：
 
 - liveness 不应因为数据库短暂故障而导致无限重启，除非用户明确配置。
 - readiness 汇总已启用且标记为 required 的 Module 健康状态。
-- 组件健康检查设置超时。
+- 组件健康检查同时受单项与总预算约束。先检查必需组件，再检查可选组件。报告提供检查状态与耗时。
 - 健康接口不暴露 DSN、密码或内部拓扑细节。
 
 端点路径允许业务覆盖。

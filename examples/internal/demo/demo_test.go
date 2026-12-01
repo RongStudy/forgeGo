@@ -48,11 +48,8 @@ func TestExampleProfiles(t *testing.T) {
 				}
 				overrides["redis"] = map[string]any{"addr": addr}
 			}
-			// The sample factory doesn't expose the listener; use native Engine for
-			// the / route, and real HTTP lifecycle is tested in the Gin module.
 			if tc.web {
-				modules = append(modules, web.Module())
-				overrides["server"] = map[string]any{"addr": "127.0.0.1:0"}
+				modules = append(modules, web.Module(httpmodule.WithoutListener()))
 			}
 			a, e := New(root, modules, forge.WithEnvironment(config.Test), forge.WithOverrides(overrides))
 			if e != nil {

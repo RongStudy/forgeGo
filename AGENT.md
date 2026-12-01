@@ -77,13 +77,13 @@
 - 实现 Trace/Debug/Info/Warn/Error 等级。
 - 实现严格阈值判断：`eventLevel >= minLevel` 输出，否则丢弃。
 - 实现 Zap + 自定义 Trace LevelEnabler/Core 或等价方案。
-- 实现 Console/JSON、stdout/stderr/file/both、Toolkit 自有同步 RotatingWriter 轮转、字段、Sync/Close。
+- 实现 Console/JSON、stdout/stderr/file/both、Toolkit 自有同步 RotatingWriter 大小及小时/天/月轮转、字段、Sync/Close。
 - 文件轮转层不得创建后台 Goroutine；禁止使用无法停止内部 Goroutine 的日志轮转实现，不 Fork Lumberjack。
 - 轮转时同步完成数量/时间清理与 gzip；压缩先写临时文件再原子重命名，维护失败保留日志并在 Close 返回尚未报告的错误。
 - 动态等级更新使用原子操作；并发测试必须通过 Race Detector。
 - 确保 Logger 的 Fatal API 不会在库内无条件 `os.Exit`。
 
-**级别语义提醒：** `min_level=trace` 会输出 TRACE、DEBUG 以及更高级别；`min_level=debug` 才会屏蔽 TRACE。不得把日志阈值实现成只匹配完全相同等级。
+**级别语义提醒**：`min_level=debug` 输出全部级别，`min_level=trace` 过滤 DEBUG。
 
 验收：完整阈值矩阵测试、Trace 编码、轮转、Close、并发更新通过。
 
@@ -178,7 +178,7 @@ Gin Module 使用 `http.Server` 管理服务生命周期，必须支持 ReadHead
 
 ### 5.3 Logger
 
-- 级别排序：TRACE < DEBUG < INFO < WARN < ERROR < DPANIC < PANIC < FATAL。
+- 级别排序采用 DEBUG < TRACE < INFO < WARN < ERROR < DPANIC < PANIC < FATAL。
 - 最低级别过滤：`event >= min_level` 才输出。
 - 不准把 TRACE 映射到 DEBUG 而丢失用户可配置的 Trace 级别。
 - 不准在 Logger 调用时先格式化昂贵字符串再判断等级；应尽可能在过滤后构造字段。

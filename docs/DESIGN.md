@@ -82,7 +82,7 @@ Module Path 与 GitHub 仓库一致，保留 `RongStudy/forgeGo` 的大小写。
 - 组件按需引入、按需注册、按需初始化。
 - 统一组件生命周期、依赖顺序、启动失败回滚和优雅关闭。
 - 日志支持 TRACE、DEBUG、INFO、WARN、ERROR 等级，并严格执行最低输出级别过滤。
-- 日志支持结构化输出、控制台/文件输出、按大小轮转、保留数量、保留时间和压缩。
+- 日志支持结构化输出、控制台和文件输出、大小及小时/天/月轮转、保留数量、保留时间和压缩。
 - 保留第三方库原生对象与扩展能力，不重复实现 ORM、Redis 命令或 HTTP 路由。
 - 数据库驱动和 ORM 由业务在装配时选择；Forge 核心不依赖驱动或 ORM。
 - 所有默认配置、错误信息、日志字段和项目结构尽可能标准化。
@@ -415,7 +415,7 @@ go build -tags=dev ./cmd/server
 
 级别从低到高定义为：
 
-`TRACE < DEBUG < INFO < WARN < ERROR < DPANIC < PANIC < FATAL`
+`DEBUG < TRACE < INFO < WARN < ERROR < DPANIC < PANIC < FATAL`
 
 `min_level` 表示最低允许输出的严重级别。规则：
 
@@ -426,11 +426,9 @@ go build -tags=dev ./cmd/server
 
 因此：
 
-- `min_level = "trace"`：TRACE、DEBUG、INFO、WARN、ERROR 等都会输出。
-- `min_level = "debug"`：TRACE 被丢弃，DEBUG 及以上输出。
-- `min_level = "info"`：TRACE、DEBUG 被丢弃，INFO 及以上输出。
-
-这符合主流日志库的阈值语义。若使用者希望 `min_level=trace` 时只输出 TRACE 而不输出 DEBUG，那不是“最低级别过滤”，而是 exact-level 过滤；Forge 第一版不采用这种反直觉定义。
+- `min_level = "debug"` 输出全部级别。
+- `min_level = "trace"` 过滤 DEBUG，输出 TRACE 及以上。
+- `min_level = "info"` 输出 INFO 及以上。
 
 Zap 原生常规级别没有 TRACE，不能简单使用 `zap.AtomicLevel` 的默认字符串解析来完成 TRACE。建议通过自定义 `LogLevel`、自定义 `LevelEnabler`/Core 或等价的适配层实现 TRACE。内部阈值使用原子变量，以支持开发配置热更新。Zap 的 Core/LevelEnabler 能力见：<https://pkg.go.dev/go.uber.org/zap/zapcore>。
 
@@ -438,7 +436,7 @@ Zap 原生常规级别没有 TRACE，不能简单使用 `zap.AtomicLevel` 的默
 
 - 格式：`console`、`json`。
 - 输出：`stdout`、`stderr`、`file`、`both`（both 默认 stdout + file，不应重复写入同一个 destination）。
-- 文件按大小轮转。
+- 文件按大小或文件名模板对应的日历粒度轮转。`{YmdH}` 按小时，`{Ymd}` 按天，`{Ym}` 按月。
 - 历史文件最大数量。
 - 历史文件最大保存天数。
 - 历史日志压缩。
@@ -447,7 +445,7 @@ Zap 原生常规级别没有 TRACE，不能简单使用 `zap.AtomicLevel` 的默
 - 支持 Flush/Sync/Close。
 - 不默认开启异步日志队列，避免引入丢日志与背压语义；未来如需异步，必须单独设计容量、阻塞/丢弃策略和关闭 drain。
 
-使用 Zap + Toolkit 自有同步 RotatingWriter。Writer 不创建后台 Goroutine；Write 触发大小轮转时，同步执行历史数量/时间清理和 gzip 压缩。压缩先写临时文件，成功后原子重命名为 .gz，最后删除原文件。维护失败不影响当前文件写入，通过内部错误记录在 Close 返回尚未报告的维护错误。Sync/Close 有明确、幂等关闭语义。单个日志文件只能由一个实例/进程拥有，不支持多进程共享。同步轮转的延迟是第一版有意接受的取舍；不引入 Lumberjack 或 Fork。
+Toolkit 的同步 RotatingWriter 在有日志写入且到达新日期区间或文件大小上限时触发轮转。轮转时同步执行历史文件清理和 gzip，日历模式也会在打开 Writer 后的首次写入维护历史文件。压缩先写临时文件，成功后原子重命名为 `.gz`，最后删除原文件。维护失败时尽可能继续写入，并在 Close 返回尚未报告的错误。每个日志文件系列由单个进程管理。
 
 ### 6.3 标准字段
 

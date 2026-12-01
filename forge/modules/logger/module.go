@@ -14,8 +14,9 @@ import (
 
 // Module owns an instance of the Toolkit Logger.
 type Module struct {
-	log     *log.Logger
-	options []log.Option
+	log      *log.Logger
+	eventLog *log.Logger
+	options  []log.Option
 }
 
 // New constructs an inactive module; output is opened in Init only.
@@ -48,6 +49,8 @@ func (m *Module) Init(ctx context.Context, a *forge.App) error {
 		return err
 	}
 	m.log = l.With(zap.String("service", a.Settings().Name), zap.String("environment", string(a.Config().Environment())))
+	// Skip event, App's dispatch, and the public App or Context logging method.
+	m.eventLog = m.log.WithCallerSkip(3)
 	if err := a.Provide("logger", m.log); err != nil {
 		return err
 	}
@@ -68,21 +71,46 @@ func (m *Module) Stop(ctx context.Context) error {
 // Get returns the App-owned Toolkit Logger and its native Zap access.
 func Get(a *forge.App) (*log.Logger, error) { return forge.Get[*log.Logger](a, "logger") }
 func (m *Module) event(ctx context.Context, level slog.Level, message string, attrs ...slog.Attr) {
-	l := m.log.WithContext(ctx)
-	fields := make([]log.Field, 0, len(attrs))
-	for _, attr := range attrs {
-		fields = append(fields, zap.Any(attr.Key, attr.Value.Resolve().Any()))
-	}
+	var threshold log.Level
 	switch {
+	case level >= forge.LevelFatal:
+		threshold = log.FatalLevel
+	case level >= forge.LevelPanic:
+		threshold = log.PanicLevel
+	case level >= forge.LevelDPanic:
+		threshold = log.DPanicLevel
 	case level >= slog.LevelError:
-		l.Error(message, fields...)
+		threshold = log.ErrorLevel
 	case level >= slog.LevelWarn:
-		l.Warn(message, fields...)
+		threshold = log.WarnLevel
 	case level >= slog.LevelInfo:
-		l.Info(message, fields...)
+		threshold = log.InfoLevel
+	case level >= forge.LevelTrace:
+		threshold = log.TraceLevel
 	default:
-		l.Debug(message, fields...)
+		threshold = log.DebugLevel
 	}
+	if !m.eventLog.Enabled(threshold) {
+		return
+	}
+	m.eventLog.LogContext(ctx, threshold, message, zapFields(attrs)...)
+}
+
+func zapFields(attrs []slog.Attr) []log.Field {
+	var fields []log.Field
+	for _, attr := range attrs {
+		value := attr.Value.Resolve()
+		if value.Kind() != slog.KindGroup {
+			fields = append(fields, zap.Any(attr.Key, value.Any()))
+			continue
+		}
+		if group := zapFields(value.Group()); attr.Key == "" {
+			fields = append(fields, group...)
+		} else if len(group) > 0 {
+			fields = append(fields, zap.Dict(attr.Key, group...))
+		}
+	}
+	return fields
 }
 
 // PrepareReload supports only minimum level changes. Any static change rejects

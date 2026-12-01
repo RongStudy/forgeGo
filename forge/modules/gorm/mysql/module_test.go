@@ -38,6 +38,18 @@ func TestMySQLConfigValidation(t *testing.T) {
 	}
 }
 
+func TestNamedMySQLConfigValidation(t *testing.T) {
+	t.Setenv("FORGE_DATABASE_REPORTS_DSN", "secret-malformed-dsn")
+	_, err := forge.Preflight(t.Context(), nil, forge.WithConfigDir(t.TempDir()), forge.WithEnvironment(config.Test),
+		forge.WithModules(mysql.NewNamed("reports")), forge.WithOverrides(map[string]any{
+			"database_reports": map[string]any{"enabled": true},
+		}))
+	var detail *config.Error
+	if !errors.As(err, &detail) || detail.Path != "database_reports.dsn" || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("want a safe named configuration error, got %v", err)
+	}
+}
+
 func TestMySQLIntegration(t *testing.T) {
 	dsn := os.Getenv("FORGE_TEST_MYSQL_DSN")
 	if dsn == "" {

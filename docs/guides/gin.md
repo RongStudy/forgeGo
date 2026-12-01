@@ -19,18 +19,49 @@ import (
 )
 
 func Server() *ginmodule.Module {
-	return ginmodule.New(ginmodule.WithRoutes(func(_ *forge.App, e *gin.Engine) error {
+	return ginmodule.New(ginmodule.WithRoutes(func(app *forge.App, e *gin.Engine) error {
 		api := e.Group("/api/v1")
-		api.GET("/items/:id", func(c *gin.Context) {
-			ids := logcontext.From(c.Request.Context())
+		api.GET("/items/:id", ginmodule.Handler(app, func(ctx forge.Context, c *gin.Context) {
+			ctx.Trace("loading item")
+			ids := logcontext.From(ctx)
 			c.JSON(http.StatusOK, gin.H{"id": c.Param("id"), "request_id": ids.Request})
-		})
+		}))
 		return nil
 	}))
 }
 ```
 
-将 `Server()` 的返回值交给 `forge.WithModules`。`WithRoutes` 可传多次，回调按注册顺序执行。回调可取已初始化的数据库或 Redis 句柄，并注入 handler 所用的业务对象。`ginmodule.Get(app)` 返回 App 持有的原生 Engine，适合测试中使用 `ServeHTTP`。应在路由回调内完成注册，随后业务请求通过 `c.Request.Context()` 传递取消与请求 ID。[应用装配示例](app.md#启动一个应用)
+将 `Server()` 的返回值交给 `forge.WithModules`。`WithRoutes` 可传多次，回调按注册顺序执行。回调可取已初始化的数据库或 Redis 句柄，并注入 handler 所用的业务对象。`ginmodule.Handler` 在中间件处理后绑定 Context，因此 handler 和后续 `c.Request.Context()` 共享请求 ID、取消与截止时间。已有路由可继续使用原生 `gin.HandlerFunc`。[应用装配示例](app.md#启动一个应用)
+
+## 无监听 HTTP 测试
+
+用 `gintest.Start(t, routes, appOptions...)` 返回 `http.Handler`，再调用 `ServeHTTP`。测试默认用 `test` 环境、空的临时配置目录和真实中间件，自动随测试释放 App。需要传入生产路由、中间件和依赖设置时，使用 `gintest.StartWithOptions(t, ginOptions, appOptions...)`。`forge.WithConfigDir` 可指向测试夹具，`forge.WithModules` 可为测试提供其他实际或替代模块。
+
+```go
+package routes_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/RongStudy/forgeGo/forge"
+	"github.com/RongStudy/forgeGo/forge/modules/gin/gintest"
+	"github.com/gin-gonic/gin"
+)
+
+func TestRoute(t *testing.T) {
+	h := gintest.Start(t, func(_ *forge.App, e *gin.Engine) error {
+		e.GET("/hello", func(c *gin.Context) { c.String(http.StatusOK, "hello") })
+		return nil
+	})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/hello", nil))
+	if w.Code != http.StatusOK || w.Body.String() != "hello" {
+		t.Fatalf("unexpected response %d %s", w.Code, w.Body.String())
+	}
+}
+```
 
 ## 配置 `server.toml`
 
@@ -63,9 +94,9 @@ credentials = true
 
 ## 健康探针和关停
 
-`/health/live` 返回进程是否处于可服务的生命周期区间。`/health/ready` 汇总启用模块的探针。未就绪返回 HTTP `503`，响应包含 `ready` 以及各组件的 `name`、`ready`、`required`。必要依赖失败影响聚合状态，原始连接错误不出现在响应中。
+`/health/live` 返回进程是否处于可服务的生命周期区间。`/health/ready` 汇总启用模块的探针，未就绪返回 HTTP `503`。组件报告包含 `name`、`ready`、`required`、`duration_ms` 和 `status`。状态有 `ok`、`failed`、`timeout`、`canceled`、`skipped`。总预算耗尽时，后续探针标记为 `skipped`，必需模块结果决定聚合就绪状态。
 
-Gin 可选依赖 Logger、Database、Redis、出站 HTTP。已启用的依赖先启动。关闭时先停止接受连接，排空普通 HTTP 请求，再由 App 关闭依赖。通过 `WithShutdownHook(func(context.Context) error)` 通知并清理 WebSocket 等被劫持连接。Hook 与普通请求排空并行，必须遵守 Context。
+Gin 可选依赖 Logger、默认 Database、Redis 和出站 HTTP。额外的硬依赖通过 `WithDependencies(module.Name())` 声明，例如路由使用的命名数据库。已启用的依赖先启动。关闭时先停止接受连接，排空普通 HTTP 请求，再由 App 关闭依赖。通过 `WithShutdownHook(func(context.Context) error)` 通知并清理 WebSocket 等被劫持连接。Hook 与普通请求排空并行，必须遵守 Context。
 
 ## 常见问题
 

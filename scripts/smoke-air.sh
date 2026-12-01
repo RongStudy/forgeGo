@@ -71,13 +71,15 @@ try:
         tmp.replace(file)
         await_line("configuration reloaded")
         check(addr)
-        main = work / "cmd" / "server" / "main.go"
-        good = main.read_text()
+        controller = work / "cmd" / "server" / "controller.go"
+        good = controller.read_text()
+        rebuilt = good.replace('ctx.App().Settings().Name}', 'ctx.App().Settings().Name + "-rebuilt"}')
+        assert rebuilt != good, "controller source marker not found"
         if target == "dev":
-            main.write_text(good + "\nnot Go code\n")
+            controller.write_text(good + "\nnot Go code\n")
             await_line("Error while building")
             check(addr)
-        main.write_text(good.replace('a.Settings().Name}', 'a.Settings().Name + "-rebuilt"}'))
+        controller.write_text(rebuilt)
         next_addr = await_line(started)[1]
         check(next_addr, "forge-web-rebuilt")
         print(f"PASS: copied business module; make {target} reloads Go, TOML reloads in the same process")

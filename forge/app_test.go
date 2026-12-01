@@ -249,6 +249,43 @@ func TestShutdownDeadlineAndErrorAggregation(t *testing.T) {
 	}
 	verify(t, events, "init:early", "init:late", "start:early", "start:late", "stop:late", "stop:early")
 }
+
+func TestCanceledShutdownWaitDoesNotCancelCleanup(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	stopFault := errors.New("cleanup returned this result")
+	a := app(t, forge.WithModules(&testModule{name: "worker", stop: func(ctx context.Context) error {
+		close(entered)
+		<-release
+		return errors.Join(stopFault, ctx.Err())
+	}}))
+	if err := a.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	caller, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- a.Shutdown(caller) }()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("cleanup never began")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("caller did not stop waiting after cancellation")
+	}
+	unblock()
+	if err := a.Shutdown(t.Context()); !errors.Is(err, stopFault) || errors.Is(err, context.Canceled) || a.State() != forge.StateStopped {
+		t.Fatalf("unexpected cleanup outcome: %v (%v)", err, a.State())
+	}
+}
 func TestResourcePublicationAndReadiness(t *testing.T) {
 	m := healthModule{&testModule{name: "database", init: func(_ context.Context, a *forge.App) error { return a.Provide("database", 42) }}, true, func(context.Context) error { return errors.New("hidden-password") }}
 	optional := healthModule{&testModule{name: "optional"}, false, func(context.Context) error { return errors.New("unhealthy") }}

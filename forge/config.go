@@ -13,13 +13,16 @@ import (
 	"github.com/RongStudy/forgeGo/toolkit/config"
 )
 
+const defaultHealthTotalTimeout = "5s"
+
 // AppConfig contains common static settings, independent of optional adapters.
 type AppConfig struct {
-	Name            string `toml:"name"`
-	Version         string `toml:"version"`
-	ShutdownTimeout string `toml:"shutdown_timeout"`
-	HealthTimeout   string `toml:"health_timeout"`
-	ConfigWatch     bool   `toml:"config_watch"`
+	Name               string `toml:"name"`
+	Version            string `toml:"version"`
+	ShutdownTimeout    string `toml:"shutdown_timeout"`
+	HealthTimeout      string `toml:"health_timeout"`
+	HealthTotalTimeout string `toml:"health_total_timeout"`
+	ConfigWatch        bool   `toml:"config_watch"`
 }
 
 // Validate checks required identity and deadline settings.
@@ -27,7 +30,12 @@ func (c AppConfig) Validate() error {
 	if c.Name == "" {
 		return &config.FieldError{Field: "name", Reason: "is required"}
 	}
-	for _, v := range []struct{ field, value string }{{"shutdown_timeout", c.ShutdownTimeout}, {"health_timeout", c.HealthTimeout}} {
+	if c.HealthTotalTimeout == "" {
+		c.HealthTotalTimeout = defaultHealthTotalTimeout
+	}
+	for _, v := range []struct{ field, value string }{
+		{"shutdown_timeout", c.ShutdownTimeout}, {"health_timeout", c.HealthTimeout}, {"health_total_timeout", c.HealthTotalTimeout},
+	} {
 		d, e := time.ParseDuration(v.value)
 		if e != nil || d <= 0 {
 			return &config.FieldError{Field: v.field, Reason: "must be a positive duration"}
@@ -62,7 +70,9 @@ func assembleConfig(ctx context.Context, o *options, ordered []*entry) (*config.
 			load.Environment = config.Development
 		}
 	}
-	load.Defaults = map[string]any{"app": map[string]any{"name": "forge-app", "shutdown_timeout": "15s", "health_timeout": "2s"}}
+	load.Defaults = map[string]any{"app": map[string]any{
+		"name": "forge-app", "shutdown_timeout": "15s", "health_timeout": "2s", "health_total_timeout": defaultHealthTotalTimeout,
+	}}
 	schemas := map[string]any{"app": AppConfig{}}
 	for _, e := range ordered {
 		if e.spec.Section == "" {
@@ -136,6 +146,9 @@ func assembleConfig(ctx context.Context, o *options, ordered []*entry) (*config.
 	var c AppConfig
 	if err := s.Decode("app", &c); err != nil {
 		return nil, nil, c, nil, err
+	}
+	if c.HealthTotalTimeout == "" {
+		c.HealthTotalTimeout = defaultHealthTotalTimeout
 	}
 	store, err := config.NewStore(s)
 	sections := make([]string, 0, len(schemas))

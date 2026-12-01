@@ -7,6 +7,7 @@ import (
 	"net/textproto"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -19,8 +20,9 @@ var errSourceTooLarge = errors.New("configuration source exceeds size limit")
 var sourceName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 
 // NamedFiles adds one nonrecursive directory to each ordinary config layer.
-// Service files are flat patches mapped to Section.Map.<basename>. Inherit
-// names inheritable public tables; Flatten projects one public defaults table.
+// Service files are flat patches mapped to Section.Map.<basename>. Map names
+// a field that accepts a TOML table, unless Unavailable is set.
+// Inherit names inheritable public tables; Flatten projects one public defaults table.
 type NamedFiles struct {
 	Section, Directory, Map, Flatten, Header string
 	Inherit                                  []string
@@ -40,8 +42,23 @@ func (l *Loader) scanNamed(ctx context.Context, s *Snapshot, root *os.Root, spec
 	s.namedFiles = make(map[string]NamedFiles, len(specs))
 	s.namedSources = make(map[string]map[string]map[string]any, len(specs))
 	for _, spec := range specs {
-		if _, ok := l.schemas[spec.Section]; !ok || !identifier.MatchString(spec.Directory) || !identifier.MatchString(spec.Map) || spec.Flatten != "" && !identifier.MatchString(spec.Flatten) || spec.Header != "" && !identifier.MatchString(spec.Header) {
+		typ, ok := l.schemas[spec.Section]
+		if !ok || !identifier.MatchString(spec.Directory) || !identifier.MatchString(spec.Map) || spec.Flatten != "" && !identifier.MatchString(spec.Flatten) || spec.Header != "" && !identifier.MatchString(spec.Header) {
 			return nil, failure(ErrSchema, "named file sources", spec.Section, nil)
+		}
+		if !spec.Unavailable {
+			field := schemaFields(typ)[spec.Map]
+			for field != nil && field.Kind() == reflect.Pointer {
+				field = field.Elem()
+			}
+			if field == nil {
+				return nil, failure(ErrSchema, "named file sources", joinPath(spec.Section, spec.Map), nil)
+			}
+			switch field.Kind() {
+			case reflect.Map, reflect.Struct, reflect.Interface:
+			default:
+				return nil, failure(ErrSchema, "named file sources", joinPath(spec.Section, spec.Map), nil)
+			}
 		}
 		if _, ok := s.namedFiles[spec.Section]; ok {
 			return nil, failure(ErrSchema, "named file sources", spec.Section, nil)
@@ -190,8 +207,8 @@ func (l *Loader) prepareNamedLayer(s *Snapshot, values map[string]any, source st
 		}
 		named, valid := tab[spec.Map].(map[string]any)
 		if tab[spec.Map] != nil && !valid {
-			continue
-		} // schema will reject
+			return failure(ErrDecode, source, joinPath(section, spec.Map), nil)
+		}
 		if named == nil {
 			named = map[string]any{}
 		}

@@ -698,6 +698,27 @@ type namedSection struct {
 	Services map[string]namedService `toml:"services"`
 }
 
+func TestNamedFilesRejectScalarSchemaField(t *testing.T) {
+	type section struct {
+		Services string `toml:"services"`
+		Label    string `toml:"label"`
+	}
+	l, err := config.NewLoader(map[string]any{"svc": section{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = l.Load(t.Context(), config.LoadOptions{
+		BaseDir: t.TempDir(), Environment: config.Test,
+		NamedFiles: []config.NamedFiles{{Section: "svc", Directory: "services", Map: "services"}},
+		Defaults:   map[string]any{"svc": map[string]any{"services": "scalar"}},
+		Overrides:  map[string]any{"svc": map[string]any{"label": "example"}},
+	})
+	detail, ok := errors.AsType[*config.Error](err)
+	if !ok || detail.Path != "svc.services" || !errors.Is(err, config.ErrSchema) {
+		t.Fatalf("expected named file schema error, got %v", err)
+	}
+}
+
 func TestNamedSourcesChangedTreatsShadowedNaNAsUnchanged(t *testing.T) {
 	l, err := config.NewLoader(map[string]any{"svc": namedSection{}})
 	if err != nil {

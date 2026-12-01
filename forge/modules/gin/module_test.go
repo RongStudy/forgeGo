@@ -386,6 +386,51 @@ func TestBindFailureAndDuplicateRoutes(t *testing.T) {
 	}
 }
 
+func TestPreflightAndStartupAgreeOnGinMode(t *testing.T) {
+	mismatch := native.ReleaseMode
+	if native.Mode() == mismatch {
+		mismatch = native.TestMode
+	}
+	for _, mode := range []string{"", native.Mode(), mismatch} {
+		t.Run(fmt.Sprintf("mode=%q", mode), func(t *testing.T) {
+			var routeCalls int
+			server := httpmodule.New(httpmodule.WithoutListener(), httpmodule.WithRoutes(func(*forge.App, *native.Engine) error {
+				routeCalls++
+				return nil
+			}))
+			opts := []forge.Option{
+				forge.WithConfigDir(t.TempDir()), forge.WithEnvironment(config.Test), forge.WithModules(server),
+				forge.WithOverrides(map[string]any{"server": map[string]any{"mode": mode}}),
+			}
+			_, checkErr := forge.Preflight(t.Context(), nil, opts...)
+			if routeCalls != 0 {
+				t.Fatal("Preflight registered routes")
+			}
+			app, err := forge.New(opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
+			startErr := app.Start(t.Context())
+			if mode != mismatch {
+				if checkErr != nil || startErr != nil || routeCalls != 1 {
+					t.Fatalf("preflight=%v startup=%v route calls=%d", checkErr, startErr, routeCalls)
+				}
+				return
+			}
+			for _, got := range []error{checkErr, startErr} {
+				detail, ok := errors.AsType[*config.Error](got)
+				if !ok || detail.Path != "server.mode" || detail.Source != "overrides" || !errors.Is(got, config.ErrValidation) {
+					t.Fatalf("expected server.mode validation error: %v", got)
+				}
+			}
+			if routeCalls != 0 {
+				t.Fatal("invalid mode reached route setup")
+			}
+		})
+	}
+}
+
 func TestMiddlewareReplacementAndValidation(t *testing.T) {
 	m := httpmodule.New(httpmodule.WithMiddleware(func(*forge.App, httpmodule.Config) []native.HandlerFunc {
 		return []native.HandlerFunc{func(c *native.Context) { c.Header("X-Own", "yes"); c.Next() }}

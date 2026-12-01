@@ -191,19 +191,36 @@ func (a *App) Wait(ctx context.Context) error {
 	}
 }
 
-// Shutdown stops resources in reverse order and aggregates errors. The total
-// cleanup deadline is the earlier caller deadline or app.shutdown_timeout.
-// A Stop callback must honor ctx; Forge does not leak goroutines to enforce
-// timeouts on a callback that ignores cancellation. Shutdown is idempotent.
+// Shutdown requests reverse-order cleanup and waits for the aggregated result.
+// The caller's context bounds its wait. An accepted shutdown continues under
+// app.shutdown_timeout once it can acquire the lifecycle lock. Stop callbacks
+// must honor that budget. Repeated calls wait for the same cleanup.
 func (a *App) Shutdown(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, a.shutdownTimeout)
-	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	a.requestShutdown(ctx)
+	select {
+	case <-a.done:
+		return a.stopErr
+	case <-ctx.Done():
+		select {
+		case <-a.done:
+			return a.stopErr
+		default:
+			return ctx.Err()
+		}
+	}
+}
+
+func (a *App) requestShutdown(ctx context.Context) {
 	// A reload can hold op while waiting for cancellation. Signal it before
 	// waiting for op, but leave a running HTTP server's request context alive.
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.shutdownRequested || a.state == StateStopping || a.state == StateStopped || a.state == StateFailed {
+		return // Cleanup already has an owner (including startup rollback).
+	}
 	a.shutdownRequested = true
 	if a.cancelReload != nil {
 		a.cancelReload()
@@ -211,16 +228,19 @@ func (a *App) Shutdown(ctx context.Context) error {
 	if a.state == StateInitializing || a.state == StateInitialized {
 		a.cancel()
 	}
-	a.mu.Unlock()
-	if err := a.lock(ctx); err != nil {
-		return err
-	}
+	go a.completeShutdown(context.WithoutCancel(ctx))
+}
+
+func (a *App) completeShutdown(ctx context.Context) {
+	a.op <- struct{}{}
 	defer a.unlock()
 	state := a.State()
 	if state == StateStopped || state == StateFailed {
-		return a.stopErr
+		return // Startup rollback finished while shutdown waited for the lock.
 	}
-	return a.finish(ctx, StateStopped)
+	stop, cancel := context.WithTimeout(ctx, a.shutdownTimeout)
+	defer cancel()
+	a.finish(stop, StateStopped)
 }
 
 func (a *App) finish(ctx context.Context, terminal State) error {

@@ -259,6 +259,37 @@ func TestReloadTreatsUnchangedNaNAsUnchanged(t *testing.T) {
 	}
 }
 
+func TestReloadPublishesOriginOnlyChanges(t *testing.T) {
+	root := devRoot(t)
+	base := filepath.Join(root, "base", "app.toml")
+	overlay := filepath.Join(root, "development", "app.toml")
+	write(t, base, "[app]\nname='demo'\n")
+	write(t, overlay, "[app]\nversion='dev'\n")
+	a := testApp(t, root)
+	start(t, a)
+	old := a.Config()
+	if got := old.Source("app.name"); got != base {
+		t.Fatalf("initial source %q, want %q", got, base)
+	}
+	for _, edit := range []struct{ content, source string }{
+		{"[app]\nversion='dev'\nname='demo'\n", overlay},
+		{"[app]\nversion='dev'\n", base},
+	} {
+		version := a.Config().Version()
+		replacement(t, overlay, edit.content)
+		if err := a.ReloadConfig(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		current := a.Config()
+		if current.Source("app.name") != edit.source || current.Version() <= version || a.Settings().Name != "demo" {
+			t.Fatalf("origin-only edit not published: source %q, version %d", current.Source("app.name"), current.Version())
+		}
+		if err := a.ReloadConfig(t.Context()); err != nil || a.Config().Version() != current.Version() {
+			t.Fatalf("unchanged origins should be a no-op: %v", err)
+		}
+	}
+}
+
 type reloadLogOutput struct{ entered, unblock, returned chan struct{} }
 
 func (w reloadLogOutput) Write(p []byte) (int, error) {
@@ -355,6 +386,48 @@ func TestShutdownCancelsInFlightReloadBeforeTakingLifecycleLock(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestShutdownContinuesAfterCallerTimesOutWaitingForReload(t *testing.T) {
+	root := devRoot(t)
+	preparing, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var unblock = sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	loads := 0
+	m := &blockingReloader{reloader: reloader{name: "one"}, stopped: make(chan struct{})}
+	a := testApp(t, root, forge.WithModules(m), forge.WithValidators(func(ctx context.Context, _ *config.Snapshot) error {
+		loads++
+		if loads == 1 {
+			return nil
+		}
+		close(preparing)
+		<-ctx.Done()
+		close(canceled)
+		<-release
+		return ctx.Err()
+	}))
+	start(t, a)
+	reloaded := make(chan error, 1)
+	go func() { reloaded <- a.ReloadConfig(t.Context()) }()
+	await(t, preparing)
+	caller, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if err := a.Shutdown(caller); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("caller should time out while reload holds the lock: %v", err)
+	}
+	await(t, canceled)
+	if a.Readiness(t.Context()).Ready {
+		t.Fatal("accepted shutdown still reported ready")
+	}
+	unblock()
+	await(t, a.Done()) // No second Shutdown call should be needed to start cleanup.
+	await(t, m.stopped)
+	if err := <-reloaded; !errors.Is(err, context.Canceled) {
+		t.Fatalf("reload was not canceled: %v", err)
+	}
+	if err := a.Shutdown(t.Context()); err != nil || a.State() != forge.StateStopped {
+		t.Fatalf("unexpected completed shutdown result: %v, %v", err, a.State())
 	}
 }
 func TestWatchRejectsProductionAndRequiresAttachment(t *testing.T) {

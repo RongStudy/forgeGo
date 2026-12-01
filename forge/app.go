@@ -51,6 +51,7 @@ type App struct {
 	fallback                       *slog.Logger
 	log                            EventLogger
 	shutdownTimeout, healthTimeout time.Duration
+	healthTotalTimeout             time.Duration
 	failure                        chan struct{}
 	failErr                        error
 	done                           chan struct{}
@@ -97,11 +98,12 @@ func NewContext(ctx context.Context, opts ...Option) (*App, error) {
 		return nil, err
 	}
 	if o.fallback == nil {
-		o.fallback = slog.New(slog.NewJSONHandler(os.Stderr, nil))
+		o.fallback = slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{ReplaceAttr: labelExtraLevels}))
 	}
 	shutdown, _ := time.ParseDuration(c.ShutdownTimeout)
 	health, _ := time.ParseDuration(c.HealthTimeout)
-	return &App{op: make(chan struct{}, 1), state: StateNew, byName: byName, ordered: ordered, resources: make(map[string]any), store: store, loader: loader, load: o.load, sections: sections, settings: c, fallback: o.fallback, shutdownTimeout: shutdown, healthTimeout: health, failure: make(chan struct{}), done: make(chan struct{}), dynamic: dynamic}, nil
+	healthTotal, _ := time.ParseDuration(c.HealthTotalTimeout)
+	return &App{op: make(chan struct{}, 1), state: StateNew, byName: byName, ordered: ordered, resources: make(map[string]any), store: store, loader: loader, load: o.load, sections: sections, settings: c, fallback: o.fallback, shutdownTimeout: shutdown, healthTimeout: health, healthTotalTimeout: healthTotal, failure: make(chan struct{}), done: make(chan struct{}), dynamic: dynamic}, nil
 }
 
 // Config returns the current immutable configuration.

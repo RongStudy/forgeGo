@@ -77,8 +77,7 @@ func (s *SSEStream) Close() error {
 
 func (s *SSEStream) close(err error) error {
 	s.closeOnce.Do(func() {
-		s.body.end(err)
-		s.closeErr = s.body.Close()
+		s.closeErr = s.body.end(err, true)
 	})
 	return s.closeErr
 }

@@ -99,7 +99,7 @@ func (a *App) ReloadConfig(ctx context.Context) error {
 			changed[section] = true
 		}
 	}
-	if len(changed) == 0 && len(files) == len(old.Files()) {
+	if len(changed) == 0 && len(files) == len(old.Files()) && !old.OriginsChanged(next) {
 		return nil
 	}
 	sections := maps.Clone(changed)

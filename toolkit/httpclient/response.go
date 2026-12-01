@@ -70,27 +70,41 @@ func newResponseBody(in io.ReadCloser, ctx context.Context, cancel context.Cance
 		boundedReader: boundedReader{r: in, left: limit, tooLarge: ErrResponseTooLarge}}
 	b.mu.Lock()
 	b.stopCancel = context.AfterFunc(ctx, func() {
-		b.end(contextError(ctx))
-		_ = b.input.Close()
+		_ = b.end(contextError(ctx), true)
 	})
 	b.mu.Unlock()
 	return b
 }
 
-func (b *responseBody) end(err error) {
+// end releases the managed operation after any native Close it owns returns.
+// A raw caller can also finish by reading EOF, then close the body separately.
+func (b *responseBody) end(err error, closeBody bool) error {
 	b.mu.Lock()
 	if b.finished {
 		b.mu.Unlock()
-		return
+		if closeBody {
+			return b.closeInput()
+		}
+		return nil
 	}
 	b.finished, b.result = true, err
 	b.stopCancel()
 	n := b.readBytes
 	b.mu.Unlock()
 	defer b.finish()
+	var closeErr error
+	if closeBody {
+		if err != io.EOF {
+			// Unblock concurrent reads that rely on the request context, while
+			// keeping this operation active until the native Close returns.
+			b.cancel(nil)
+		}
+		closeErr = b.closeInput()
+	}
 	if b.onDone != nil {
 		b.onDone(err, n)
 	}
+	return closeErr
 }
 
 func (b *responseBody) Read(p []byte) (n int, err error) {
@@ -129,10 +143,9 @@ func (b *responseBody) Read(p []byte) (n int, err error) {
 	if err != nil {
 		if err != io.EOF {
 			// Release on terminal errors even if the caller delays its final Close.
-			b.end(err)
-			_ = b.input.Close()
+			_ = b.end(err, true)
 		} else if b.finishOnEOF {
-			b.end(io.EOF)
+			_ = b.end(io.EOF, false)
 		}
 	}
 	return n, b.readError(err)
@@ -146,8 +159,7 @@ func (b *responseBody) readError(err error) error {
 }
 
 func (b *responseBody) Close() error {
-	b.end(io.ErrClosedPipe)
-	return b.closeInput()
+	return b.end(io.ErrClosedPipe, true)
 }
 
 // closeInput releases the native body without ending the operation's budget.
@@ -311,13 +323,12 @@ func (c *Client) consume(req *http.Request, opts []CallOption, read func(context
 		// The only nonnil response on error has already been closed.
 		return err, meta
 	}
+	body := res.Body.(*responseBody)
 	defer func() {
-		if b, ok := res.Body.(*responseBody); ok {
-			b.end(err)
-		}
-		if e := res.Body.Close(); e != nil {
+		if e := body.closeInput(); e != nil {
 			err = responseFailure("close response body", classify(err, KindBodyRead), meta, errors.Join(err, e))
 		}
+		_ = body.end(err, false)
 		if err != nil {
 			err = c.mapError(req.Context(), err)
 		}
@@ -333,18 +344,14 @@ func (c *Client) consume(req *http.Request, opts []CallOption, read func(context
 		}
 		return e, meta
 	}
-	if res.Body == http.NoBody {
-		return nil, meta
-	}
-	if !identityEncoding(res.Header) {
-		return responseFailure("check content encoding", KindPolicy, meta, errors.New("unsupported response content encoding")), meta
-	}
-	ctx := req.Context()
-	if b, ok := res.Body.(*responseBody); ok {
-		ctx = b.ctx
-	}
-	if e := read(ctx, meta, res.Body); e != nil {
-		return responseFailure("consume response", classify(e, KindBodyRead), meta, e), meta
+	ctx := body.ctx
+	if body.input.ReadCloser != http.NoBody {
+		if !identityEncoding(res.Header) {
+			return responseFailure("check content encoding", KindPolicy, meta, errors.New("unsupported response content encoding")), meta
+		}
+		if e := read(ctx, meta, body); e != nil {
+			return responseFailure("consume response", classify(e, KindBodyRead), meta, e), meta
+		}
 	}
 	if e := contextError(ctx); e != nil {
 		return responseFailure("consume response", classify(e, KindBodyRead), meta, e), meta

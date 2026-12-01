@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -27,6 +28,7 @@ type resource struct {
 }
 
 type Module struct {
+	name     string
 	open     database.OpenFunc
 	bind     func(context.Context, *sql.DB) (any, error)
 	pool     atomic.Pointer[database.Database]
@@ -34,29 +36,41 @@ type Module struct {
 }
 
 func New(open database.OpenFunc, bind func(context.Context, *sql.DB) (any, error)) *Module {
-	return &Module{open: open, bind: bind}
+	return &Module{name: name, open: open, bind: bind}
 }
 
-func (*Module) Name() string { return name }
+func NewNamed(connection string, open database.OpenFunc, bind func(context.Context, *sql.DB) (any, error)) *Module {
+	return &Module{name: namedKey(connection), open: open, bind: bind}
+}
+
+func namedKey(connection string) string {
+	if connection == "" {
+		return "" // Forge rejects an empty module name during registration.
+	}
+	return name + "_" + connection
+}
+
+func (m *Module) Name() string { return m.name }
 
 func (*Module) DependsOn() []string { return nil }
 
 func (*Module) OptionalDependsOn() []string { return []string{"logger"} }
 
-func (*Module) ConfigSpec() forge.ConfigSpec {
+func (m *Module) ConfigSpec() forge.ConfigSpec {
+	envPrefix := "FORGE_" + strings.ToUpper(m.name)
 	return forge.ConfigSpec{
-		Section: name, Schema: Config{},
+		Section: m.name, Schema: Config{},
 		Defaults: Config{Config: database.DefaultConfig(), HealthRequired: true},
 		Env: []config.EnvBinding{
-			{Name: "FORGE_DATABASE_DSN", Key: "database.dsn"},
-			{Name: "FORGE_DATABASE_MAX_OPEN_CONNS", Key: "database.max_open_conns"},
+			{Name: envPrefix + "_DSN", Key: m.name + ".dsn"},
+			{Name: envPrefix + "_MAX_OPEN_CONNS", Key: m.name + ".max_open_conns"},
 		},
 	}
 }
 
 func (m *Module) Init(ctx context.Context, a *forge.App) error {
 	var cfg Config
-	if err := a.Config().Decode(name, &cfg); err != nil {
+	if err := a.Config().Decode(m.name, &cfg); err != nil {
 		return err
 	}
 	pool, err := database.Open(ctx, cfg.Config, m.open)
@@ -79,7 +93,7 @@ func (m *Module) Init(ctx context.Context, a *forge.App) error {
 			return errors.Join(safeerr.Wrap("initialize database adapter", err), pool.Close())
 		}
 	}
-	if err := a.Provide(name, r); err != nil {
+	if err := a.Provide(m.name, r); err != nil {
 		return errors.Join(err, pool.Close())
 	}
 	m.pool.Store(pool)
@@ -89,9 +103,9 @@ func (m *Module) Init(ctx context.Context, a *forge.App) error {
 
 func (*Module) Start(context.Context) error { return nil }
 
-func (m *Module) Stop(context.Context) error {
+func (m *Module) Stop(ctx context.Context) error {
 	if pool := m.pool.Swap(nil); pool != nil {
-		return pool.Close()
+		return pool.CloseContext(ctx)
 	}
 	return nil
 }
@@ -106,7 +120,15 @@ func (m *Module) Check(ctx context.Context) error {
 func (m *Module) HealthRequired() bool { return m.required.Load() }
 
 func SQLDB(a *forge.App) (*sql.DB, error) {
-	r, err := forge.Get[*resource](a, name)
+	return sqlDB(a, name)
+}
+
+func NamedSQLDB(a *forge.App, connection string) (*sql.DB, error) {
+	return sqlDB(a, namedKey(connection))
+}
+
+func sqlDB(a *forge.App, key string) (*sql.DB, error) {
+	r, err := forge.Get[*resource](a, key)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +136,15 @@ func SQLDB(a *forge.App) (*sql.DB, error) {
 }
 
 func Native(a *forge.App) (any, error) {
-	r, err := forge.Get[*resource](a, name)
+	return nativeResource(a, name)
+}
+
+func NamedNative(a *forge.App, connection string) (any, error) {
+	return nativeResource(a, namedKey(connection))
+}
+
+func nativeResource(a *forge.App, key string) (any, error) {
+	r, err := forge.Get[*resource](a, key)
 	if err != nil {
 		return nil, err
 	}

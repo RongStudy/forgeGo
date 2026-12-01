@@ -55,9 +55,22 @@ func main() {
 | `version` | 空 | 业务版本字符串，由调用方设置 |
 | `shutdown_timeout` | `15s` | 逆序关停的总预算 |
 | `health_timeout` | `2s` | 每个模块的 readiness 探针预算，同时受调用方 Context 约束 |
+| `health_total_timeout` | `5s` | 单次 readiness 的总预算。先检查必需模块，再用剩余预算检查可选模块 |
 | `config_watch` | `false` | 设为 `true` 时要求在 development 的 `dev` 构建中显式注册 watcher |
 
 `app.Settings()` 读取静态 App 设置。`app.Config()` 返回当前不可变快照。用 `Decode` 读业务配置，用 `Source` 查覆盖来源，用 `Redacted` 生成诊断视图。模块引入分为三个步骤。导入包决定构建依赖，`WithModules` 决定实例归属，配置的 `enabled` 决定是否初始化。未注册内置模块时可以省略其配置段，或只留 `enabled = false`。
+
+### 配置预检
+
+在 CI 或部署检查中用 `forge.Preflight(ctx, keys, opts...)`，传入与应用启动相同的 Forge Options。报告包括所选环境、已注册模块及启用状态、实际启动顺序、所查配置键是否存在和它的来源。报告只输出元数据。预检也会运行已启用模块的 `forge.PreflightModule` 检查，例如核对 `server.mode` 与 Gin 进程模式是否一致，或确认命名 HTTP 服务使用的凭据绑定已注册。无效配置可用 `errors.As` 读取 `*config.Error` 的来源与路径。连接、证书文件加载和端口占用由启动阶段验证。
+
+在仓库根目录运行 Web 示例的预检，`-config-key` 可重复使用。
+
+```sh
+GIN_MODE=release FORGE_ENV=production FORGE_CONFIG_DIR=examples/web-only/configs \
+  go run ./examples/web-only/cmd/server -check-config \
+  -config-key server.addr -config-key logger.min_level
+```
 
 ## 启动与关停
 
@@ -67,10 +80,10 @@ func main() {
 | `Run` / `RunContext` | 主程序 | 启动后等待 SIGINT、SIGTERM、根 Context 取消或关键服务失败，随后关停并返回错误结果 |
 | `Start(ctx)` | 测试、嵌入或自行编排 | 先完成所有 `Init`，再按同顺序 `Start`。传入的 Context 也是服务的生命周期父 Context |
 | `Wait(ctx)` | 手动管理生命周期 | 等关键错误、取消或停止。随后由调用方调用 `Shutdown` 释放资源 |
-| `Shutdown(ctx)` | 手动释放 | 预算取调用方 deadline 与 `app.shutdown_timeout` 的较早值，先关 watcher，再逆序 `Stop`。可以重复调用 |
+| `Shutdown(ctx)` | 手动释放 | 调用方 Context 控制等待时间。关停一经受理就会继续，在拿到生命周期锁后使用 `app.shutdown_timeout`，先关 watcher，再逆序 `Stop`。重复调用等待同一次清理 |
 | `State()` / `Done()` | 状态观测 | `Done` 在正常关停或启动回滚完成后关闭。终态 App 需重新构造才能启动 |
 
-依赖先初始化、后关闭。同深度保留注册顺序。初始化或启动失败时，Forge 逆序停止所有已尝试初始化的模块，包括部分完成的模块。手动 `Start` 后调用 `Shutdown` 时，要给清理单独的有效 Context。已取消的请求 Context 不能用于发起关停。
+依赖先初始化、后关闭。同深度保留注册顺序。初始化或启动失败时，Forge 逆序停止所有已尝试初始化的模块，包括部分完成的模块。手动 `Start` 后用有效的 Context 发起 `Shutdown`。如果等待超时，可通过 `Done()` 等待清理完成，或再次调用 `Shutdown` 获取最终错误。
 
 ## 编写业务模块
 
@@ -82,7 +95,13 @@ func main() {
 4. 在 `Stop` 停止接单、释放资源。回调需要响应 Context，能处理部分初始化，并允许重复关闭。生命周期回调内避免调用同一 App 的生命周期方法。
 5. 如果需要可开关的 TOML 配置，实现 `ConfiguredModule`，注册带 `enabled` 布尔字段的 `ConfigSpec`。没有配置接口的模块显式注册后直接启用。[Module 接口定义](../../forge/module.go)
 
-HTTP handler 中用 `c.Request.Context()` 访问 I/O。路由注册时可以获取已初始化的模块句柄。业务模块与 HTTP 都需要同一项硬依赖时，把要求声明在业务模块中，使缺失配置在启动阶段暴露。[Gin 路由与中间件](gin.md)
+路由注册时可以获取已初始化的模块句柄。业务模块与 HTTP 都需要同一项硬依赖时，把要求声明在业务模块中，使缺失配置在启动阶段暴露。[Gin 路由与中间件](gin.md)
+
+## 统一请求与任务 Context
+
+Gin 路由可以用 `ginmodule.Handler(app, handler)` 直接为业务 handler 提供 `forge.Context`。后台任务入口仍可用 `app.Context(taskCtx)`。Context 绑定当前 App，保留父 Context 的取消、截止时间和值。业务可以调用 `ctx.Debug("开始查询")`，再把同一个 `ctx` 用于 `pool.QueryContext`、`db.WithContext`、`redis.Get` 或 `httpClient.NewRequest`。`ctx.App()` 返回当前 App。
+
+业务需要单独设置超时时，用 `child, cancel := ctx.WithTimeout(timeout)` 并 `defer cancel()`。子 Context 保留 App 和日志方法。适配器客户端可在组合阶段注入服务，调用时传入 Context。[日志用法](logger.md) · [Gin 路由与测试](gin.md)
 
 ## 常见错误和验证
 

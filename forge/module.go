@@ -33,6 +33,13 @@ type ConfigSpec struct {
 // this interface is unconditionally enabled when explicitly registered.
 type ConfiguredModule interface{ ConfigSpec() ConfigSpec }
 
+// PreflightModule checks an enabled module's configuration against its
+// registered options. The callback may inspect the App configuration and must
+// not initialize resources, perform external I/O, or change the App or module.
+type PreflightModule interface {
+	Preflight(context.Context, *App) error
+}
+
 // OptionalDependencies requests ordering after present, enabled modules only.
 type OptionalDependencies interface{ OptionalDependsOn() []string }
 

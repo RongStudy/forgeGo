@@ -3,8 +3,10 @@ package database_test
 import (
 	"context"
 	"database/sql"
+	sqldriver "database/sql/driver"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/RongStudy/forgeGo/forge"
 	module "github.com/RongStudy/forgeGo/forge/modules/database"
@@ -113,5 +115,65 @@ func TestSQLModuleRollbackClosesPool(t *testing.T) {
 	}
 	if opened == nil || opened.PingContext(t.Context()) == nil {
 		t.Fatal("rollback did not close the database pool")
+	}
+}
+
+type slowCloseConnector struct {
+	started, release, closed chan struct{}
+}
+
+func (c slowCloseConnector) Connect(context.Context) (sqldriver.Conn, error) {
+	return nil, errors.New("unexpected connection")
+}
+
+func (slowCloseConnector) Driver() sqldriver.Driver { return nil }
+
+func (c slowCloseConnector) Close() error {
+	close(c.started)
+	<-c.release
+	close(c.closed)
+	return nil
+}
+
+func TestSQLModuleShutdownHonorsBudget(t *testing.T) {
+	connector := slowCloseConnector{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+	defer func() {
+		close(connector.release)
+		select {
+		case <-connector.started:
+			<-connector.closed
+		default:
+		}
+	}()
+	pool := sql.OpenDB(connector)
+	m := module.New(func(context.Context, database.Config) (*sql.DB, error) { return pool, nil })
+	app, err := forge.New(forge.WithConfigDir(t.TempDir()), forge.WithEnvironment(config.Test), forge.WithModules(m),
+		forge.WithOverrides(map[string]any{
+			"app":      map[string]any{"shutdown_timeout": "30ms"},
+			"database": map[string]any{"enabled": true, "ping_on_start": false},
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := app.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected shutdown deadline: %v", err)
+	}
+	select {
+	case <-app.Done():
+	default:
+		t.Fatal("application cleanup did not finish within its budget")
+	}
+	select {
+	case <-connector.started:
+	case <-ctx.Done():
+		t.Fatal("driver close did not start")
+	}
+	if err := pool.PingContext(ctx); errors.Is(err, context.DeadlineExceeded) || err == nil {
+		t.Fatalf("pool should reject further calls: %v", err)
 	}
 }

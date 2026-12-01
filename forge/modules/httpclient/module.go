@@ -104,7 +104,7 @@ type clientPlan struct {
 	opts []client.Option
 }
 
-func (m *Module) plan(app *forge.App, snap *config.Snapshot, name string, s serviceConfig) (clientPlan, error) {
+func (m *Module) plan(app *forge.App, snap *config.Snapshot, name string, s serviceConfig, loadMaterial bool) (clientPlan, error) {
 	named := name != "default"
 	prefix := "httpclient"
 	if named {
@@ -149,6 +149,9 @@ func (m *Module) plan(app *forge.App, snap *config.Snapshot, name string, s serv
 			return clientPlan{}, bad(f.Field)
 		}
 		return clientPlan{}, bad("")
+	}
+	if !loadMaterial {
+		return clientPlan{name, c, opts}, nil
 	}
 	if root := deref(files.RootCAFile); root != "" {
 		pem, err := readMaterial(root)
@@ -207,38 +210,53 @@ func readMaterial(path string) ([]byte, error) {
 	return p, err
 }
 
-// Init prepares every effective service and publishes exactly one registry.
-func (m *Module) Init(ctx context.Context, app *forge.App) (err error) {
+// Preflight validates enabled client plans and their credential bindings
+// without opening certificate files, resolving credentials or creating clients.
+func (m *Module) Preflight(ctx context.Context, app *forge.App) error {
+	_, err := m.plans(ctx, app, false)
+	return err
+}
+
+func (m *Module) plans(ctx context.Context, app *forge.App, loadMaterial bool) ([]clientPlan, error) {
 	if m.optionErr != nil {
-		return m.optionErr
+		return nil, m.optionErr
 	}
 	snap := app.Config()
 	var cfg moduleConfig
 	if err := snap.Decode("httpclient", &cfg); err != nil {
-		return err
+		return nil, err
 	}
 	for _, name := range serviceNames(m.clientOptions) {
 		if _, ok := cfg.Services[name]; !ok && name != "default" {
-			return field("options", "client options reference an unknown service")
+			return nil, field("options", "client options reference an unknown service")
 		}
 	}
 	plans := make([]clientPlan, 0, len(cfg.Services)+1)
 	for _, name := range append([]string{"default"}, serviceNames(cfg.Services)...) {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
 		s := cfg.Services[name]
 		if name == "default" {
 			s = cfg.defaults()
 		}
-		p, err := m.plan(app, snap, name, s)
+		p, err := m.plan(app, snap, name, s, loadMaterial)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		plans = append(plans, p)
 	}
+	return plans, nil
+}
+
+// Init prepares every effective service and publishes exactly one registry.
+func (m *Module) Init(ctx context.Context, app *forge.App) (err error) {
+	plans, err := m.plans(ctx, app, true)
+	if err != nil {
+		return err
+	}
 	created := make([]*client.Client, 0, len(plans))
-	named := make(map[string]*client.Client, len(cfg.Services))
+	named := make(map[string]*client.Client, len(plans)-1)
 	defer func() {
 		if err != nil {
 			stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)

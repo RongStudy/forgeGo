@@ -115,7 +115,7 @@ func New(cfg Config, opts ...Option) (*Logger, error) {
 		if layout == "" {
 			layout = time.RFC3339Nano
 		}
-		encCfg := zapcore.EncoderConfig{TimeKey: "timestamp", LevelKey: "level", MessageKey: "message", NameKey: "logger", CallerKey: "caller", StacktraceKey: "stack", EncodeLevel: func(v zapcore.Level, e zapcore.PrimitiveArrayEncoder) { e.AppendString(Level(v).String()) }, EncodeTime: func(t time.Time, e zapcore.PrimitiveArrayEncoder) { e.AppendString(t.In(loc).Format(layout)) }, EncodeDuration: zapcore.StringDurationEncoder, EncodeCaller: zapcore.ShortCallerEncoder}
+		encCfg := zapcore.EncoderConfig{TimeKey: "timestamp", LevelKey: "level", MessageKey: "message", NameKey: "logger", CallerKey: "caller", StacktraceKey: "stack", EncodeLevel: func(v zapcore.Level, e zapcore.PrimitiveArrayEncoder) { e.AppendString(fromZapLevel(v).String()) }, EncodeTime: func(t time.Time, e zapcore.PrimitiveArrayEncoder) { e.AppendString(t.In(loc).Format(layout)) }, EncodeDuration: zapcore.StringDurationEncoder, EncodeCaller: zapcore.ShortCallerEncoder}
 		var enc zapcore.Encoder = zapcore.NewJSONEncoder(encCfg)
 		if cfg.Format == "console" {
 			enc = zapcore.NewConsoleEncoder(encCfg)
@@ -128,7 +128,7 @@ func New(cfg Config, opts ...Option) (*Logger, error) {
 	}
 	if cfg.Enabled && cfg.StacktraceLevel != "" && cfg.StacktraceLevel != "none" {
 		level, _ := ParseLevel(cfg.StacktraceLevel)
-		zopts = append(zopts, zap.AddStacktrace(zap.LevelEnablerFunc(func(v zapcore.Level) bool { return v >= zapcore.Level(level) })))
+		zopts = append(zopts, zap.AddStacktrace(zap.LevelEnablerFunc(func(v zapcore.Level) bool { return fromZapLevel(v) >= level })))
 	}
 	l.setRaw(zap.New(&guardCore{inner: inner, state: s}, zopts...))
 	return l, nil
@@ -164,7 +164,64 @@ func (l *Logger) log(v Level, msg string, fields ...Field) {
 	if !l.Enabled(v) {
 		return
 	}
-	l.wrapped.Log(zapcore.Level(v), msg, fields...)
+	l.wrapped.Log(v.zapLevel(), msg, fields...)
+}
+
+// LogContext logs a chosen level and attaches correlation IDs from ctx.
+func (l *Logger) LogContext(ctx context.Context, v Level, msg string, fields ...Field) {
+	l.logContext(ctx, v, msg, fields)
+}
+
+func (l *Logger) logContext(ctx context.Context, v Level, msg string, fields []Field) {
+	if !l.Enabled(v) {
+		return
+	}
+	var correlation [3]Field
+	ids := contextFields(ctx, correlation[:0])
+	if len(ids) != 0 {
+		fields = append(ids[:len(ids):len(ids)], fields...)
+	}
+	l.wrapped.Log(v.zapLevel(), msg, fields...)
+}
+
+// DebugContext records a DEBUG event with correlation IDs.
+func (l *Logger) DebugContext(ctx context.Context, msg string, fields ...Field) {
+	l.logContext(ctx, DebugLevel, msg, fields)
+}
+
+// TraceContext records a TRACE event with correlation IDs.
+func (l *Logger) TraceContext(ctx context.Context, msg string, fields ...Field) {
+	l.logContext(ctx, TraceLevel, msg, fields)
+}
+
+// InfoContext records an INFO event with correlation IDs.
+func (l *Logger) InfoContext(ctx context.Context, msg string, fields ...Field) {
+	l.logContext(ctx, InfoLevel, msg, fields)
+}
+
+// WarnContext records a WARN event with correlation IDs.
+func (l *Logger) WarnContext(ctx context.Context, msg string, fields ...Field) {
+	l.logContext(ctx, WarnLevel, msg, fields)
+}
+
+// ErrorContext records an ERROR event with correlation IDs.
+func (l *Logger) ErrorContext(ctx context.Context, msg string, fields ...Field) {
+	l.logContext(ctx, ErrorLevel, msg, fields)
+}
+
+// DPanicContext records a DPANIC event with correlation IDs.
+func (l *Logger) DPanicContext(ctx context.Context, msg string, fields ...Field) {
+	l.logContext(ctx, DPanicLevel, msg, fields)
+}
+
+// PanicContext records a PANIC event with correlation IDs without panicking.
+func (l *Logger) PanicContext(ctx context.Context, msg string, fields ...Field) {
+	l.logContext(ctx, PanicLevel, msg, fields)
+}
+
+// FatalContext records a FATAL event with correlation IDs without exiting.
+func (l *Logger) FatalContext(ctx context.Context, msg string, fields ...Field) {
+	l.logContext(ctx, FatalLevel, msg, fields)
 }
 
 // Trace records a TRACE event.
@@ -209,6 +266,14 @@ func (l *Logger) With(fields ...Field) *Logger {
 func (l *Logger) Named(name string) *Logger {
 	copy := *l
 	copy.setRaw(l.raw.Named(name))
+	return &copy
+}
+
+// WithCallerSkip derives a logger that skips additional frames when recording
+// callers and stacks. Use it when adapting Logger behind another logging API.
+func (l *Logger) WithCallerSkip(skip int) *Logger {
+	copy := *l
+	copy.setRaw(l.raw.WithOptions(zap.AddCallerSkip(skip)))
 	return &copy
 }
 
@@ -321,7 +386,8 @@ type guardCore struct {
 }
 
 func (c *guardCore) Enabled(v zapcore.Level) bool {
-	return Level(v).valid() && c.state.enabled && !c.state.closed.Load() && int32(v) >= c.state.level.Load()
+	level := fromZapLevel(v)
+	return level.valid() && c.state.enabled && !c.state.closed.Load() && int32(level) >= c.state.level.Load()
 }
 func (c *guardCore) With(f []zapcore.Field) zapcore.Core {
 	if !c.state.enabled || c.state.closed.Load() || c.hiddenNamespace {
@@ -528,8 +594,12 @@ func WithIDs(ctx context.Context, request, trace, span string) context.Context {
 
 // WithContext derives fields for identifiers attached using WithIDs.
 func (l *Logger) WithContext(ctx context.Context) *Logger {
+	var fields [3]Field
+	return l.With(contextFields(ctx, fields[:0])...)
+}
+
+func contextFields(ctx context.Context, f []Field) []Field {
 	v := logcontext.From(ctx)
-	var f []Field
 	if v.Request != "" {
 		f = append(f, zap.String("request_id", v.Request))
 	}
@@ -539,5 +609,5 @@ func (l *Logger) WithContext(ctx context.Context) *Logger {
 	if v.Span != "" {
 		f = append(f, zap.String("span_id", v.Span))
 	}
-	return l.With(f...)
+	return f
 }
