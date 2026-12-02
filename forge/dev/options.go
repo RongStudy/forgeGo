@@ -1,5 +1,7 @@
 // Package dev offers opt-in development-only configuration watching. Production
 // builds expose a stub and do not import fsnotify or start background tasks.
+//
+// The watcher API is experimental and may change between minor releases.
 package dev
 
 import (

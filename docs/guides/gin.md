@@ -2,7 +2,7 @@
 
 [返回使用指南](README.md)
 
-`forge/modules/gin` 把原生 `*gin.Engine` 接入 Forge，并持有运行它的 `net/http.Server`。模块名是 `gin`，配置段为 `[server]`。下文的 `ginmodule` 指 Forge 适配器，`gin` 指 `github.com/gin-gonic/gin`。
+`forge/modules/gin` 把原生 `*gin.Engine` 接入 Forge，默认托管运行它的 `net/http.Server`。模块名是 `gin`，配置段为 `[server]`。下文的 `ginmodule` 指 Forge 适配器，`gin` 指 `github.com/gin-gonic/gin`。
 
 ## 注册路由
 
@@ -37,7 +37,7 @@ func Server() *ginmodule.Module {
 
 用 `gintest.Start(t, routes, appOptions...)` 返回 `http.Handler`，再调用 `ServeHTTP`。测试默认用 `test` 环境、空的临时配置目录和真实中间件，自动随测试释放 App。需要传入生产路由、中间件和依赖设置时，使用 `gintest.StartWithOptions(t, ginOptions, appOptions...)`。`forge.WithConfigDir` 可指向测试夹具，`forge.WithModules` 可为测试提供其他实际或替代模块。
 
-调用方使用 `WithoutListener` 自己托管 HTTP 时，可通过 `ginmodule.HTTPHandler(app)` 取得带 App Context 绑定的 `http.Handler`。`ginmodule.Get(app)` 返回原生 `*gin.Engine`。App Context 在 HTTP 入口绑定，Gin 路由可使用完整的中间件容量。
+调用方使用 `WithoutListener` 自己托管 HTTP 时，可通过 `ginmodule.HTTPHandler(app)` 取得带 App Context 绑定的 `http.Handler`。`ginmodule.Get(app)` 返回原生 `*gin.Engine`。App Context 在 HTTP 入口绑定，Gin 路由可使用完整的中间件容量。关停顺序见[外部 HTTP Server](#外部-http-server)。
 
 ```go
 package routes_test
@@ -98,7 +98,15 @@ credentials = true
 
 `/health/live` 返回进程是否处于可服务的生命周期区间。`/health/ready` 汇总启用模块的探针，未就绪返回 HTTP `503`。组件报告包含 `name`、`ready`、`required`、`duration_ms` 和 `status`。状态有 `ok`、`failed`、`timeout`、`canceled`、`skipped`。总预算耗尽时，后续探针标记为 `skipped`，必需模块结果决定聚合就绪状态。
 
-Gin 可选依赖 Logger、默认 Database、Redis 和出站 HTTP。额外的硬依赖通过 `WithDependencies(module.Name())` 声明，例如路由使用的命名数据库。已启用的依赖先启动。关闭时先停止接受连接，排空普通 HTTP 请求，再由 App 关闭依赖。通过 `WithShutdownHook(func(context.Context) error)` 通知并清理 WebSocket 等被劫持连接。Hook 与普通请求排空并行，必须遵守 Context。
+Gin 可选依赖 Logger、默认 Database、Redis 和出站 HTTP。额外的硬依赖通过 `WithDependencies(module.Name())` 声明，例如路由使用的命名数据库。已启用的依赖先启动。使用 Forge 托管的监听时，关闭会先停止接受连接，排空普通 HTTP 请求，再由 App 关闭依赖。通过 `WithShutdownHook(func(context.Context) error)` 通知并清理 WebSocket 等被劫持连接。Hook 与普通请求排空并行，必须遵守 Context。
+
+### 外部 HTTP Server
+
+使用 `WithoutListener()` 时，调用方拥有外部 `http.Server`、监听和关停流程。Forge 不排空外部请求，也不执行 `WithShutdownHook`。通过 `app.Start` 启动 App，再把 `ginmodule.HTTPHandler(app)` 交给外部 Server，并在调用方统一处理退出信号和服务故障。
+
+1. 用带期限的 Context 调用外部 `http.Server.Shutdown`，停止接收新连接并等待普通请求完成。若排空超时，按应用策略结束剩余请求，例如调用 `Server.Close`。
+2. 由外部 Server 的所有者通知并等待 WebSocket 等被劫持连接结束。该步骤可与普通请求排空并行。
+3. 确认请求与升级连接都已完成或退出后，再调用 `app.Shutdown`，由 Forge 逆序关闭注册的依赖。排空期间保持 App 的启动 Context 有效，避免提前取消仍在使用依赖的工作。
 
 ## 常见问题
 

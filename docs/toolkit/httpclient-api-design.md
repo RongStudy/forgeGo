@@ -584,11 +584,11 @@ log_request = true
 log_response = true
 log_body = false
 max_body_log_bytes = 2048
-redact_headers = ["X-Tenant-API-Key"]
-redact_query = ["access_token", "api_key", "signature"]
 redact_json_paths = ["$.customer.email"]
 body_json_allow_paths = []
 ```
+
+`redact_headers` 和 `redact_query` 已弃用，旧 TOML 仍可读取。这两个字段对日志没有影响。默认日志只使用已选定的请求元数据，不输出请求头、响应头或 URL 查询参数。启用正文日志时，仍使用 `body_json_allow_paths` 和 `redact_json_paths` 控制 JSON 字段。
 
 **命名文件是平铺 schema，没有包裹表。** 一个文件对应一个逻辑 Client，而非一个 API endpoint。`payment.toml` 同时服务 `POST /orders`、`GET /orders/{id}`、`POST /refunds` 等。认证、目标/代理/TLS 或资源预算确有不同才拆客户端。
 

@@ -250,7 +250,11 @@ func (m *Module) plans(ctx context.Context, app *forge.App, loadMaterial bool) (
 }
 
 // Init prepares every effective service and publishes exactly one registry.
-func (m *Module) Init(ctx context.Context, app *forge.App) (err error) {
+func (m *Module) Init(ctx context.Context, app *forge.App) error {
+	return m.initClients(ctx, app, client.New)
+}
+
+func (m *Module) initClients(ctx context.Context, app *forge.App, newClient func(client.Config, ...client.Option) (*client.Client, error)) (err error) {
 	plans, err := m.plans(ctx, app, true)
 	if err != nil {
 		return err
@@ -275,7 +279,7 @@ func (m *Module) Init(ctx context.Context, app *forge.App) (err error) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		c, e := client.New(p.cfg, p.opts...)
+		c, e := newClient(p.cfg, p.opts...)
 		if e != nil {
 			return errors.Join(field("client", "could not create configured client"), e)
 		}

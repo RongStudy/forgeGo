@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	hc "github.com/RongStudy/forgeGo/toolkit/httpclient"
@@ -88,6 +89,37 @@ func TestTokenAndCircuitState(t *testing.T) {
 	b.complete(probe, false, false)
 	if b.State() != BreakerClosed || len(changes) != 3 {
 		t.Fatalf("states: %v", changes)
+	}
+}
+
+func TestBreakerDiscardsLateHalfOpenProbe(t *testing.T) {
+	b, err := NewBreaker(BreakerConfig{ConsecutiveFailures: 1, OpenFor: time.Minute, HalfOpenMax: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation, err := b.start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.complete(generation, true, false)
+	b.mu.Lock()
+	b.since = time.Now().Add(-b.cfg.OpenFor)
+	b.mu.Unlock()
+	first, err := b.start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := b.start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.start(); !errors.Is(err, ErrCircuitOpen) {
+		t.Fatalf("accepted a probe beyond HalfOpenMax: %v", err)
+	}
+	b.complete(first, false, false)
+	b.complete(second, true, false)
+	if b.State() != BreakerClosed {
+		t.Fatal("a probe from a previous half-open generation reopened the circuit")
 	}
 }
 
@@ -177,6 +209,64 @@ func TestBreakerSeparatesDownstreamTimeoutFromLocalCancellation(t *testing.T) {
 			}
 			if _, err = c.Do(r); !errors.Is(err, context.DeadlineExceeded) || b.State() != tt.wantState || sends != tt.wantSends {
 				t.Fatalf("error = %v, breaker = %s, sends = %d", err, b.State(), sends)
+			}
+		})
+	}
+}
+
+func TestBreakerSamplesToolkitAttemptsThroughHeaders(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		statuses     []int
+		threshold    int
+		bodyFails    bool
+		wantErr      error
+		wantSends    int
+		wantState    BreakerState
+		wantFailures int
+	}{
+		{"retry then success", []int{503, 503, 200}, 3, false, nil, 3, BreakerClosed, 2},
+		{"all attempts fail", []int{503, 503, 503}, 4, false, hc.ErrRetryExhausted, 3, BreakerClosed, 3},
+		{"open blocks next retry", []int{503, 503, 200}, 2, false, ErrCircuitOpen, 2, BreakerOpen, 0},
+		{"body fails after successful headers", []int{200}, 1, true, io.ErrUnexpectedEOF, 1, BreakerClosed, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			breaker, err := NewBreaker(BreakerConfig{
+				WindowSize: 4, MinSamples: tt.threshold, FailureRatio: 1, OpenFor: time.Minute,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := hc.DefaultConfig()
+			cfg.Retry.Enabled = true
+			cfg.Retry.Delay = func(context.Context, hc.AttemptResult) (time.Duration, error) { return 0, nil }
+			var sends int
+			client, err := hc.New(cfg, hc.WithAttemptMiddleware(WithBreaker(breaker)), hc.WithRoundTripper(stub(func(*http.Request) (*http.Response, error) {
+				if sends >= len(tt.statuses) {
+					t.Fatalf("unexpected send %d", sends+1)
+				}
+				status := tt.statuses[sends]
+				sends++
+				var body io.Reader = strings.NewReader("complete")
+				if tt.bodyFails {
+					body = iotest.ErrReader(io.ErrUnexpectedEOF)
+				}
+				return &http.Response{StatusCode: status, Body: io.NopCloser(body)}, nil
+			})))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Shutdown(context.Background())
+			req, err := client.NewRequest(t.Context(), http.MethodGet, "https://fixture.test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = client.DoText(req)
+			if !errors.Is(err, tt.wantErr) || sends != tt.wantSends || breaker.State() != tt.wantState {
+				t.Fatalf("error = %v, sends = %d, breaker = %v", err, sends, breaker.State())
+			}
+			if tt.wantState == BreakerClosed && (breaker.samples != tt.wantSends || breaker.failures != tt.wantFailures) {
+				t.Fatalf("breaker observed %d samples with %d failures", breaker.samples, breaker.failures)
 			}
 		})
 	}

@@ -347,6 +347,115 @@ func TestGracefulDrainAndShutdownHook(t *testing.T) {
 	}
 }
 
+type drainDependency struct{ stopped chan struct{} }
+
+func (*drainDependency) Name() string                { return "drain_dependency" }
+func (*drainDependency) DependsOn() []string         { return nil }
+func (*drainDependency) Start(context.Context) error { return nil }
+func (d *drainDependency) Init(_ context.Context, a *forge.App) error {
+	return a.Provide(d.Name(), d)
+}
+func (d *drainDependency) Stop(context.Context) error {
+	close(d.stopped)
+	return nil
+}
+
+func TestExternalServerDrainsBeforeAppShutdown(t *testing.T) {
+	dependency := &drainDependency{stopped: make(chan struct{})}
+	started, release, externalShutdown := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	moduleHook := make(chan struct{})
+	m := httpmodule.New(httpmodule.WithoutListener(), httpmodule.WithDependencies(dependency.Name()),
+		httpmodule.WithShutdownHook(func(context.Context) error {
+			close(moduleHook)
+			return nil
+		}), httpmodule.WithRoutes(func(app *forge.App, e *native.Engine) error {
+			e.GET("/drain", func(c *native.Context) {
+				close(started)
+				<-release
+				d, err := forge.Get[*drainDependency](app, dependency.Name())
+				if err != nil {
+					c.Status(http.StatusServiceUnavailable)
+					return
+				}
+				select {
+				case <-d.stopped:
+					c.Status(http.StatusServiceUnavailable)
+				default:
+					c.String(http.StatusOK, "drained with dependency")
+				}
+			})
+			return nil
+		}))
+	a := newApp(t, m, nil, nil, dependency)
+	if err := a.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	handler, err := httpmodule.HTTPHandler(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := httptest.NewServer(handler)
+	defer s.Close()
+	finishRequest := sync.OnceFunc(func() { close(release) })
+	defer finishRequest()
+	s.Config.RegisterOnShutdown(func() { close(externalShutdown) })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.URL+"/drain", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := make(chan error, 1)
+	go func() {
+		res, err := s.Client().Do(req)
+		if err == nil {
+			body, readErr := io.ReadAll(res.Body)
+			err = errors.Join(readErr, res.Body.Close())
+			if err == nil && (res.StatusCode != http.StatusOK || string(body) != "drained with dependency") {
+				err = fmt.Errorf("unexpected drain response: %d %q", res.StatusCode, body)
+			}
+		}
+		response <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("request did not reach handler", ctx.Err())
+	}
+	serverStopped := make(chan error, 1)
+	go func() { serverStopped <- s.Config.Shutdown(ctx) }()
+	select {
+	case <-externalShutdown:
+	case <-ctx.Done():
+		t.Fatal("external shutdown did not begin", ctx.Err())
+	}
+	select {
+	case err := <-serverStopped:
+		t.Fatalf("external shutdown returned during an active request: %v", err)
+	default:
+	}
+	finishRequest()
+	if err := <-response; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-serverStopped; err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-dependency.stopped:
+	default:
+		t.Fatal("App did not stop the dependency")
+	}
+	select {
+	case <-moduleHook:
+		t.Fatal("module hook ran with an external listener")
+	default:
+	}
+}
+
 func TestTrailingSlashUsesStandardRequestHandling(t *testing.T) {
 	var logs syncedBuffer
 	m := httpmodule.New()

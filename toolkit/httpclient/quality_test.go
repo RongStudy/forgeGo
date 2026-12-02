@@ -2,8 +2,10 @@ package httpclient
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -35,6 +37,36 @@ func FuzzSuggestedFilename(f *testing.F) {
 		name, err := SuggestedFilename(http.Header{"Content-Disposition": {s}})
 		if err == nil && (name == "" || strings.ContainsAny(name, "/\\\x00") || name == "." || name == "..") {
 			t.Fatalf("invalid filename %q", name)
+		}
+	})
+}
+
+func FuzzRequestPathParameter(f *testing.F) {
+	for _, seed := range []string{"item 42", "百分号%", "?extra=value#fragment", "%2F", "..", "a/b", "a\\b", "a\x00b"} {
+		f.Add(seed)
+	}
+	cfg := DefaultConfig()
+	cfg.BaseURL = "https://fixture.test/api/"
+	c, err := New(cfg)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Cleanup(func() { _ = c.Shutdown(context.WithoutCancel(f.Context())) })
+	f.Fuzz(func(t *testing.T, value string) {
+		req, err := c.NewRequest(t.Context(), http.MethodGet, "items/{id}?fixed=1", WithPathParams(map[string]string{"id": value}))
+		invalid := value == "" || value == "." || value == ".." || strings.ContainsAny(value, "/\\") || strings.IndexFunc(value, control) >= 0
+		if invalid {
+			if err == nil {
+				t.Fatalf("accepted invalid path parameter %q", value)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if req.URL.Scheme != "https" || req.URL.Host != "fixture.test" || req.URL.Path != "/api/items/"+value ||
+			req.URL.EscapedPath() != "/api/items/"+url.PathEscape(value) || req.URL.RawQuery != "fixed=1" || req.URL.Fragment != "" {
+			t.Fatalf("unexpected URL %q for path parameter %q", req.URL, value)
 		}
 	})
 }

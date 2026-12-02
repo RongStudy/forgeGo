@@ -27,3 +27,25 @@
 6. 生产以无 `dev` tag 构建，只复制应用和必要配置，不复制 Air、开发目录或临时文件。
 
 发布前确认 Go Module 路径仍为 `github.com/RongStudy/forgeGo`，随分发产物保留项目的 [MIT 许可证](../LICENSE) 和适用的第三方许可证通知，并运行远端 CI。
+
+## 版本和兼容性
+
+- 以根 Go Module 为单位发布 SemVer 标签。`v0.x` 阶段使用者应固定版本，所有有意的破坏性变更都要在发布说明中列出迁移步骤。
+- 从 `v1.0.0` 起，下表中稳定范围内的 Go API 与对应配置契约受兼容性承诺保护。Go API 以使用指南和 GoDoc 公开支持的行为为准，TOML 契约包含文档列出的字段、类型、默认值、含义和覆盖顺序。
+- 稳定版本用补丁号发布兼容修复，用次版本号发布兼容功能和弃用项。弃用的 Go API 在 GoDoc 中标记 `Deprecated:`，TOML 字段在配置参考中标记并注明迁移方式。移除稳定 API 或破坏配置兼容时升级主版本，并按 Go Modules 规则调整模块路径。
+- 每个标签附发布说明，按新增、修复、弃用和破坏性变更列出相关条目。注明最低 Go 版本、影响使用者的依赖变更和配置迁移。当前最低 Go 版本是 `1.26.0`，开发和发布验证使用 `1.26.11`。
+
+下表列出首个稳定版的承诺范围。稳定版发布前适用上面的 `v0.x` 规则。
+
+| 范围 | 包与配置 |
+|---|---|
+| 稳定范围 | `forge` 的应用装配、模块、健康探针和生命周期。`forge/modules/gin`、`gin/gintest`、`logger`、`database`、`gorm`、`gorm/mysql`、`redis`、`httpclient` 的公开接口。对应模块路径以 `forge/modules/` 开头。 |
+| 稳定范围 | `toolkit/config`、`logger`、`logcontext`、`database`、`database/mysql`、`redis`、`httpclient`、`httpclient/resilience`、`collection` 的公开接口。对应 Toolkit 路径以 `toolkit/` 开头。 |
+| 稳定配置 | `app.toml` 和上述模块文档列出的 TOML，包括 HTTP 命名服务文件及其合并顺序。标注为实验性的字段适用实验范围。 |
+| 实验范围 | `forge/dev` 的配置监听接口，`forge.App.RegisterConfigWatcher`、`forge.App.ReloadConfig` 和 `forge.ConfigWatchStarter`，以及 `app.config_watch`。这些开发期接口和字段可在发布说明中注明变更后调整。 |
+
+稳定范围由本项目拥有的 API 和行为组成。底层 Gin、GORM、Redis、Zap 和 Go 标准库的原生 API 按各自的兼容规则演进。`internal` 包和示例程序由项目维护，可随实现和示例更新。
+
+## 测试基线
+
+`make coverage` 检查 Forge 生命周期、Gin、HTTP 客户端装配、配置、HTTP 客户端和熔断包的默认构建语句覆盖率，另用 `dev` 标签检查配置监听器。门槛按关键包的 Go 1.26.11 实测基线设定，预留约 5 个百分点。macOS 会执行额外的 kqueue 文件状态校正路径，因此配置监听器在 macOS 的门槛为 76%，Linux CI 的门槛为 63%。Linux CI 另有限时运行的配置合并和 URL 路径参数模糊测试。

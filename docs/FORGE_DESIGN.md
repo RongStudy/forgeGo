@@ -391,6 +391,7 @@ trusted_proxies = []
 - `Stop`：调用 `http.Server.Shutdown(ctx)`，超时后按策略调用 Close，并等待 Serve Goroutine 结束。
 - 将 `http.ErrServerClosed` 视为正常退出。
 - WebSocket/hijacked connections 如有使用，必须通过业务注册的 shutdown hooks 单独通知和清理。
+- `WithoutListener()` 只装配 HTTP Handler。外部 Server 由调用方先排空普通请求并清理被劫持的连接，再关闭 App。`WithShutdownHook` 仅用于 Forge 托管监听。
 
 ---
 

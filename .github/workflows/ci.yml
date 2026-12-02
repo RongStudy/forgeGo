@@ -24,6 +24,13 @@ jobs:
           go mod tidy -diff
           make check
           GOFLAGS=-tags=dev make audit-builds
+      - name: Check critical package coverage and fuzz configuration and URLs
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          make coverage
+          go test ./toolkit/config -run '^$' -fuzz '^FuzzLoadLayerMerge$' -fuzztime=5s -parallel=2
+          go test ./toolkit/httpclient -run '^$' -fuzz '^FuzzRequestPathParameter$' -fuzztime=5s -parallel=2
       - name: Verify HTTP health and SIGTERM on the example binary
         run: sh scripts/smoke.sh
       - name: Verify copied business module and external development reload
@@ -42,14 +49,24 @@ jobs:
         run: sh scripts/integration.sh
       - name: Build and run the production Docker example
         run: sh scripts/smoke-docker.sh
-  windows-rotation:
-    runs-on: windows-latest
+  platform:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.11'
-      - name: Verify rotating log ownership and gzip cleanup on Windows
+      - name: Build and test production and development packages
+        shell: bash
         env:
           GOTOOLCHAIN: local
-        run: go test -count=1 ./toolkit/logger/...
+        run: |
+          go version
+          go build -tags= ./...
+          go build -tags=dev ./...
+          go test -count=1 -tags= ./...
+          go test -count=1 -tags=dev ./...

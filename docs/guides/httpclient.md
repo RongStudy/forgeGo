@@ -105,17 +105,18 @@ func Load(ctx context.Context, app *forge.App, id string) (Item, error) {
 | `[redirect]` | 默认 `same_origin`，最多 `5` 跳。命名服务可配置允许列表模式 |
 | `[target]` | 默认 `trusted` 且要求 HTTPS。可能由不可信输入决定的目标用独立的 `public_only` 客户端，并按业务限制允许的 origins 或 ports |
 
-只有在服务端明确支持去重时才对非幂等方法启用 `allow_keyed_non_idempotent`，并通过 `WithIdempotencyKey` 发送 key，正文需要可回放。`MaxAttempts` 包括第一次发送。Go 传输仍可能做协议层恢复，实际业务应使用服务端去重保证重复操作的行为。[全部 TOML 字段和请求契约](../toolkit/httpclient-api-design.md)
+只有在服务端明确支持去重时才对非幂等方法启用 `allow_keyed_non_idempotent`，并通过 `WithIdempotencyKey` 发送 key。请求有正文时需要可回放。`MaxAttempts` 包括第一次 Toolkit 尝试。即使应用层重试关闭，Go Transport 仍可能根据幂等头及连接状态重放无正文请求，所以服务端收到的次数可能多于 Toolkit 的尝试数。业务去重由服务端负责。[全部 TOML 字段和请求契约](../toolkit/httpclient-api-design.md)
 
 ## 身份与扩展
 
 - 用 `WithCredentialBinding("catalog-reader", binding)` 注册凭据。`binding` 需要允许的 origins 和认证器或签名器。服务文件写 `credential_binding = "catalog-reader"`。`forge.Preflight` 可检查绑定名是否已注册。请求执行时，`Bearer(TokenFunc)` 从业务密钥源取得 token。工具包也提供 `Basic`、`HeaderAPIKey`、`QueryAPIKey` 以及签名接口。
 - 客户端证书和私钥使用绝对路径，并在同一配置层成对配置。证书身份应限制到明确的 origin。自定义 CA 使用 `root_ca_file`。
 - `WithClientOptions(name, ...)` 为已有客户端添加 `WithObserver`、`WithAttemptMiddleware` 或其它 Toolkit 选项。日志默认关闭。Forge 在启用日志时接入 `app.Log`，优先使用有界的业务标签并避免记录正文、凭据或完整 URL。[应用扩展和 TLS 配置](../toolkit/httpclient-implementation.md) · [HTTP 限速与熔断](resilience.md)
+- `redact_headers` 和 `redact_query` 已弃用，可从现有 TOML 配置中移除。HTTP 日志本身会省略请求头、响应头和 URL 查询参数。
 
 ## 独立使用
 
-用 `httpclient.DefaultConfig()` 后调整 BaseURL、连接预算和策略，再 `httpclient.New(cfg, options...)`。构造阶段不发送网络请求。并发复用同一个服务的客户端，应用结束后由拥有者调用 `Shutdown(ctx)`。独立管理多客户端时可用 `NewRegistry` 转移所有权，交给注册表统一关闭。`WithTransport` 克隆一个自有池，`WithRoundTripper` 借用调用方池。原生逃生接口绕开托管策略，`public_only` 模式禁止使用这些接口。[独立客户端完整示例](../../toolkit/httpclient/README.md)
+用 `httpclient.DefaultConfig()` 后调整 BaseURL、连接预算和策略，再 `httpclient.New(cfg, options...)`。构造阶段不发送网络请求。并发复用同一个服务的客户端，应用结束后由拥有者调用 `Shutdown(ctx)`。独立管理多客户端时可用 `NewRegistry` 转移所有权，交给注册表统一关闭。`WithTransport` 克隆一个自有池，`WithRoundTripper` 借用调用方池。原生逃生接口绕开托管策略和在途追踪，`public_only` 模式禁止使用这些接口。关停开始后，从 Client 获取的原生入口会拒绝新请求，调用方应自行在关停前结束已发起的原生调用。[独立客户端完整示例](../../toolkit/httpclient/README.md)
 
 ## 排障与验证
 

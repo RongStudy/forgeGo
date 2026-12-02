@@ -65,7 +65,7 @@ go test -mod=readonly -race -tags=dev -count=2 ./toolkit/config ./forge/dev ./fo
 ```
 
 - **生产隔离**：`make audit-builds` 现有脚本覆盖 web-only 的 watcher、DB/Redis 等门；若要对未注册的 HTTP Adapter 作出结论，额外查看 web-only 的 `go list -tags= -deps`、相应二进制符号和实际 `forge.WithModules`，不能把脚本既有输出说成已经检查了所有 HTTP 依赖。检查有/无 HTTP 模块两个路径，并分开根模块声明与最终链接。
-- **Go 双基线与平台**：在已具备的 Go 1.26.0 工具链下用 `GOTOOLCHAIN=local` 独立构建、测试；不能用 1.26.11 成功或 `go.mod` 声明代替。受工具链下载或校验阻塞时如实记录，不通过关闭校验或提高最低版本绕过。Windows 交叉构建或生成测试二进制不等于 Windows 运行验证；当前工作流的 Windows job 覆盖 Logger，不自动证明出站文件发布的 Windows 运行行为。
+- **Go 双基线与平台**：在已具备的 Go 1.26.0 工具链下用 `GOTOOLCHAIN=local` 独立构建、测试；不能用 1.26.11 成功或 `go.mod` 声明代替。受工具链下载或校验阻塞时如实记录，不通过关闭校验或提高最低版本绕过。CI 在 Windows 和 macOS 原生运行默认及 `dev` 构建和测试。交叉构建结果与原生测试结果分别报告。
 - **HTTP 专项**：选测重放边界、异常响应、CookieJar、文件/SSE、限流熔断、配置继承、工作树实际的 dev watcher。H1 对端计数、Toolkit 次数和 Go 实际连接/stream 是不同指标；H2 ALPN/复用的通过不能替代 GOAWAY/流拒绝恢复专项。所有受控网络 fixture 用回环或内存 transport，不访问生产服务。
 - **Fuzz/benchmark**：在仓库外可写副本中按需执行 `FuzzUnique`、`FuzzToMap`、`FuzzSSEParser`、`FuzzSuggestedFilename`（分别有界运行，每次一个目标），以及 Collection / `BenchmarkDoJSON` 的短时 `-benchmem`。写明时长、种子、执行数与失败语料；短时 fuzz 非穷举，内存响应 benchmark 非真实端到端吞吐。
 - **部署检查**：有授权且环境就绪时，再跑 `scripts/integration.sh`、`scripts/smoke.sh`、`scripts/smoke-air.sh`（默认和 `dev-air`）与 `scripts/smoke-docker.sh`。核对真实 MySQL/Redis 未跳过、HTTP/SIGTERM、独立业务模块、CompileDaemon/Air 与应用内配置监听的区分、实际镜像许可与非 root。使用只读模式时，把会格式化或构建写入的脚本放到仓库外副本。不把本地 CI 命令等同于远端 GitHub Actions。

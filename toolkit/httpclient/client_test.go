@@ -258,11 +258,22 @@ func TestTransportSelectionAndBorrowedOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	escapedTransport := native.Transport
 	native.Transport = nil
 	native.Timeout = time.Nanosecond
 	c1.CloseIdleConnections()
 	if err := c1.Shutdown(t.Context()); err != nil || rt.closed.Load() != 0 {
 		t.Fatalf("borrowed transport closed: %v", err)
+	}
+	escapedRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.test/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := escapedTransport.RoundTrip(escapedRequest); !errors.Is(err, ErrClientClosed) {
+		if res != nil {
+			_ = res.Body.Close()
+		}
+		t.Fatalf("native escape accepted a new request after shutdown: %v", err)
 	}
 	r, _ := c2.NewRequest(t.Context(), http.MethodGet, "https://example.test/")
 	if p, _, err := c2.DoText(r); p != "ok" || err != nil {

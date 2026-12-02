@@ -1,9 +1,11 @@
 package httpclient
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -123,6 +125,54 @@ func TestHeaderEnvironmentBindingsRejectCaseAliases(t *testing.T) {
 	}
 }
 
+func TestDeprecatedLoggingKeysAreAccepted(t *testing.T) {
+	root := t.TempDir()
+	writeConfig(t, root, "base/httpclient.toml", `
+[httpclient]
+enabled = true
+[httpclient.logging]
+enabled = true
+redact_headers = ["X-Other"]
+redact_query = ["other"]
+`)
+	writeConfig(t, root, "base/services/catalog.toml", `
+base_url = "https://catalog.example/"
+[logging]
+redact_headers = []
+redact_query = []
+`)
+	mod := New(WithClientOptions("catalog", hc.WithRoundTripper(moduleTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("X-Internal") != "fixture-header" || r.URL.Query().Get("private") != "fixture-query" {
+			t.Error("test input did not reach the transport")
+		}
+		return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{"X-Internal": {"fixture-response"}}}, nil
+	}))))
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	app, err := forge.New(forge.WithConfigDir(root), forge.WithEnvironment(config.Test), forge.WithModules(mod), forge.WithFallbackLogger(logger))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
+	catalog, err := Get(app, "catalog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := catalog.NewRequest(t.Context(), http.MethodGet, "items?private=fixture-query", hc.WithHeaders(http.Header{"X-Internal": {"fixture-header"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := catalog.DoText(req); err != nil {
+		t.Fatal(err)
+	}
+	if output := logs.String(); !strings.Contains(output, "outbound HTTP call_done") || strings.Contains(output, "fixture-") {
+		t.Fatalf("unexpected HTTP log output: %s", output)
+	}
+}
+
 func TestModuleRejectsConfigAndDoesNotPublishPartialRegistry(t *testing.T) {
 	for _, item := range []struct {
 		path, body string
@@ -166,6 +216,50 @@ func TestModuleRejectsConfigAndDoesNotPublishPartialRegistry(t *testing.T) {
 	}
 	if _, e := RegistryFrom(app); !errors.Is(e, forge.ErrResourceUnavailable) {
 		t.Fatalf("published partial registry: %v", e)
+	}
+}
+
+type recordingClientModule struct {
+	*Module
+	created []*hc.Client
+}
+
+func (m *recordingClientModule) Init(ctx context.Context, app *forge.App) error {
+	return m.initClients(ctx, app, func(cfg hc.Config, opts ...hc.Option) (*hc.Client, error) {
+		client, err := hc.New(cfg, opts...)
+		if err == nil {
+			m.created = append(m.created, client)
+		}
+		return client, err
+	})
+}
+
+func TestModuleClosesPreviouslyCreatedClientsOnConstructionFailure(t *testing.T) {
+	root := t.TempDir()
+	writeConfig(t, root, "base/httpclient.toml", "[httpclient]\nenabled=true")
+	writeConfig(t, root, "base/services/aa.toml", "base_url='https://aa.example/'")
+	writeConfig(t, root, "base/services/zz.toml", "base_url='https://zz.example/'")
+	// ValidateConfig accepts the middleware. Its constructor runs only in hc.New.
+	mod := &recordingClientModule{Module: New(WithClientOptions("zz", hc.WithAttemptMiddleware(func(hc.AttemptFunc) hc.AttemptFunc {
+		return nil
+	})))}
+	app, err := forge.New(forge.WithConfigDir(root), forge.WithEnvironment(config.Test), forge.WithModules(mod))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(t.Context()); err == nil || !strings.Contains(err.Error(), "middleware result") {
+		t.Fatalf("expected client construction failure, got %v", err)
+	}
+	if len(mod.created) != 2 {
+		t.Fatalf("created clients = %d, want default and aa", len(mod.created))
+	}
+	for i, client := range mod.created {
+		if _, err := client.RoundTripper(); !errors.Is(err, hc.ErrClientClosed) {
+			t.Errorf("client %d remains usable: %v", i, err)
+		}
+	}
+	if _, err := RegistryFrom(app); mod.registry != nil || !errors.Is(err, forge.ErrResourceUnavailable) {
+		t.Fatalf("unexpected registry after rollback: %v", err)
 	}
 }
 

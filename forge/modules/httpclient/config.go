@@ -128,15 +128,18 @@ type serviceTarget struct {
 	Origins []string `toml:"allowed_origins"`
 }
 type loggingPatch struct {
-	Enabled  *bool    `toml:"enabled"`
-	Request  *bool    `toml:"log_request"`
-	Response *bool    `toml:"log_response"`
-	Body     *bool    `toml:"log_body"`
-	MaxBody  *int64   `toml:"max_body_log_bytes"`
-	Headers  []string `toml:"redact_headers"`
-	Query    []string `toml:"redact_query"`
-	JSON     []string `toml:"redact_json_paths"`
-	Allow    []string `toml:"body_json_allow_paths"`
+	Enabled  *bool  `toml:"enabled"`
+	Request  *bool  `toml:"log_request"`
+	Response *bool  `toml:"log_response"`
+	Body     *bool  `toml:"log_body"`
+	MaxBody  *int64 `toml:"max_body_log_bytes"`
+
+	// Accepted by the strict schema for compatibility with existing files.
+	Headers []string `toml:"redact_headers"`
+	Query   []string `toml:"redact_query"`
+
+	JSON  []string `toml:"redact_json_paths"`
+	Allow []string `toml:"body_json_allow_paths"`
 }
 
 func (m moduleConfig) defaults() serviceConfig {
@@ -250,8 +253,6 @@ func (s serviceConfig) effective(named bool) (client.Config, error) {
 	set(&log.LogResponse, s.Logging.Response)
 	set(&log.LogBody, s.Logging.Body)
 	set(&log.MaxBodyLogBytes, s.Logging.MaxBody)
-	setList(&log.RedactHeaders, s.Logging.Headers)
-	setList(&log.RedactQuery, s.Logging.Query)
 	setList(&log.RedactJSONPaths, s.Logging.JSON)
 	setList(&log.BodyJSONAllowPaths, s.Logging.Allow)
 	c.DefaultHeaders = http.Header(s.Headers)

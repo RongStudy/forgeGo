@@ -159,6 +159,70 @@ label = "overlay-label"
 	}
 }
 
+func FuzzLoadLayerMerge(f *testing.F) {
+	for envShape := range 4 {
+		for overrideShape := range 4 {
+			f.Add(uint8(envShape), uint8(overrideShape), int64(11), int64(22), int64(33))
+		}
+	}
+	f.Fuzz(func(t *testing.T, envShape, overrideShape uint8, baseValue, envValue, overrideValue int64) {
+		l, opts := newLoader(t), options(t)
+		opts.Defaults["app"].(map[string]any)["meta"] = map[string]any{
+			"service":        map[string]any{"keep": true, "labels": []string{"default"}},
+			"service_backup": map[string]any{"keep": true},
+		}
+		base := writeFile(t, opts.BaseDir, "base/app.toml", fmt.Sprintf("[app.meta.service]\nvalue = %d\nlabels = ['base', 'extra']\n", baseValue))
+		const service = "app.meta.service"
+		var wantValue any = map[string]any{"value": baseValue, "keep": true, "labels": []any{"base", "extra"}}
+		wantSource, leafSource, keepSource := base, base, "defaults"
+		switch envShape % 4 {
+		case 1:
+			env := writeFile(t, opts.BaseDir, "test/app.toml", fmt.Sprintf("[app.meta.service]\nvalue = %d\nlabels = []\n", envValue))
+			wantValue = map[string]any{"value": envValue, "keep": true, "labels": []any{}}
+			wantSource, leafSource = env, env
+		case 2:
+			env := writeFile(t, opts.BaseDir, "test/app.toml", "[app.meta]\nservice = []\n")
+			wantValue, wantSource, leafSource, keepSource = []any{}, env, env, env
+		case 3:
+			env := writeFile(t, opts.BaseDir, "test/app.toml", fmt.Sprintf("[app.meta]\nservice = %d\n", envValue))
+			wantValue, wantSource, leafSource, keepSource = envValue, env, env, env
+		}
+		var override any
+		switch overrideShape % 4 {
+		case 1:
+			override = map[string]any{"value": overrideValue}
+			table, ok := wantValue.(map[string]any)
+			if !ok {
+				table = map[string]any{}
+				keepSource = "overrides"
+			}
+			table["value"] = overrideValue
+			wantValue, wantSource, leafSource = table, "overrides", "overrides"
+		case 2:
+			override = []string{"override"}
+			wantValue, wantSource, leafSource, keepSource = []any{"override"}, "overrides", "overrides", "overrides"
+		case 3:
+			override = overrideValue
+			wantValue, wantSource, leafSource, keepSource = overrideValue, "overrides", "overrides", "overrides"
+		}
+		if override != nil {
+			opts.Overrides = map[string]any{"app": map[string]any{"meta": map[string]any{"service": override}}}
+		}
+		s := load(t, l, opts)
+		if got, ok := s.Value(service); !ok || !reflect.DeepEqual(got, wantValue) {
+			t.Fatalf("merged %s = %#v, want %#v", service, got, wantValue)
+		}
+		for path, want := range map[string]string{
+			service: wantSource, service + ".value": leafSource, service + ".keep": keepSource,
+			"app.meta.service_backup.keep": "defaults",
+		} {
+			if got := s.Source(path); got != want {
+				t.Errorf("source of %s = %q, want %q", path, got, want)
+			}
+		}
+	})
+}
+
 func TestEnvironmentIsolation(t *testing.T) {
 	opts, l := options(t), newLoader(t)
 	writeFile(t, opts.BaseDir, "base/app.toml", "[app]\nname='base'\n")

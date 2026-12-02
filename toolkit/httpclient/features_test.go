@@ -421,15 +421,29 @@ func TestDownloadFileClosesResponseBeforePublishing(t *testing.T) {
 // first POST, before it writes response headers. This exercises transport
 // recovery, not the Toolkit retry policy or a remote target.
 func TestHTTP1NativeRecoveryIsNotAnApplicationRetry(t *testing.T) {
-	for _, keyed := range []bool{false, true} {
-		t.Run(map[bool]string{false: "no-key", true: "explicit-key"}[keyed], func(t *testing.T) {
+	for _, tt := range []struct {
+		name, body string
+		keyed      bool
+		wantPosts  int32
+	}{
+		{"no key", "", false, 1},
+		{"key only", "", true, 2},
+		{"body only", "payload", false, 1},
+		{"key with body", "payload", true, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			var posts atomic.Int32
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
 					_, _ = io.WriteString(w, "warm")
 					return
 				}
-				if posts.Add(1) == 1 {
+				count := posts.Add(1)
+				body, err := io.ReadAll(r.Body)
+				if err != nil || string(body) != tt.body {
+					t.Errorf("POST body = %q, err = %v", body, err)
+				}
+				if count == 1 {
 					conn, _, err := w.(http.Hijacker).Hijack()
 					if err != nil {
 						t.Error(err)
@@ -455,21 +469,90 @@ func TestHTTP1NativeRecoveryIsNotAnApplicationRetry(t *testing.T) {
 			if _, _, err := c.DoText(r); err != nil {
 				t.Fatal(err)
 			}
-			r, _ = c.NewRequest(t.Context(), http.MethodPost, "/")
+			var requestOptions []RequestOption
+			if tt.body != "" {
+				requestOptions = append(requestOptions, WithBody(Text(tt.body)))
+			}
+			r, err := c.NewRequest(t.Context(), http.MethodPost, "/", requestOptions...)
+			if err != nil {
+				t.Fatal(err)
+			}
 			var opts []CallOption
-			if keyed {
+			if tt.keyed {
 				opts = append(opts, WithIdempotencyKey("fixture-operation"))
 			}
 			meta, err := c.DoJSON(r, nil, opts...)
-			if keyed {
-				if err != nil || posts.Load() != 2 || meta.Attempts != 1 || meta.RetryCount != 0 {
-					t.Fatalf("native recovery: posts=%d attempts=%d err=%v", posts.Load(), meta.Attempts, err)
-				}
-			} else if err == nil || posts.Load() != 1 {
-				t.Fatalf("unexpected POST recovery without key: %d %v", posts.Load(), err)
+			if (err == nil) != (tt.wantPosts == 2) || posts.Load() != tt.wantPosts ||
+				attempts.Load() != 1 || meta.Attempts != 1 || meta.RetryCount != 0 {
+				t.Fatalf("posts = %d, observer attempts = %d, attempts = %d, retries = %d, err = %v",
+					posts.Load(), attempts.Load(), meta.Attempts, meta.RetryCount, err)
 			}
-			if attempts.Load() != 1 {
-				t.Fatalf("Toolkit counted native recovery as an application retry: %d", attempts.Load())
+		})
+	}
+}
+
+func TestPOSTApplicationRetryServerArrivals(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		body           string
+		keyed, enabled bool
+		wantPosts      int32
+	}{
+		{"disabled without key", "", false, false, 1},
+		{"disabled with key", "", true, false, 1},
+		{"disabled body without key", "payload", false, false, 1},
+		{"disabled body with key", "payload", true, false, 1},
+		{"enabled without key", "", false, true, 1},
+		{"enabled with key", "", true, true, 2},
+		{"enabled body without key", "payload", false, true, 1},
+		{"enabled body with key", "payload", true, true, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var posts atomic.Int32
+			var key string
+			var callOptions []CallOption
+			if tt.keyed {
+				key = "fixture-operation"
+				callOptions = append(callOptions, WithIdempotencyKey(key))
+			}
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil || string(body) != tt.body || r.Method != http.MethodPost || r.Header.Get("Idempotency-Key") != key {
+					t.Errorf("unexpected POST: method = %s, key = %q, body = %q, err = %v", r.Method, r.Header.Get("Idempotency-Key"), body, err)
+				}
+				if posts.Add(1) == 1 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer s.Close()
+			cfg := DefaultConfig()
+			cfg.BaseURL = s.URL + "/"
+			cfg.Target.RequireHTTPS = false
+			cfg.Retry.Enabled = tt.enabled
+			cfg.Retry.AllowKeyedNonIdempotent = true
+			cfg.Retry.Delay = func(context.Context, AttemptResult) (time.Duration, error) { return 0, nil }
+			c := clientFor(t, cfg)
+			var requestOptions []RequestOption
+			if tt.body != "" {
+				requestOptions = append(requestOptions, WithBody(Text(tt.body)))
+			}
+			req, err := c.NewRequest(t.Context(), http.MethodPost, "/", requestOptions...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta, err := c.DoJSON(req, nil, callOptions...)
+			if tt.wantPosts == 1 {
+				statusErr, ok := errors.AsType[*Error](err)
+				if !ok || statusErr.Kind() != KindHTTPStatus || meta.StatusCode != http.StatusServiceUnavailable {
+					t.Fatalf("want final 503, got %v, %v", meta, err)
+				}
+			} else if err != nil || meta.StatusCode != http.StatusNoContent {
+				t.Fatalf("want final 204, got %v, %v", meta, err)
+			}
+			if posts.Load() != tt.wantPosts || meta.Attempts != int(tt.wantPosts) || meta.RetryCount != int(tt.wantPosts)-1 {
+				t.Fatalf("posts = %d, attempts = %d, retries = %d", posts.Load(), meta.Attempts, meta.RetryCount)
 			}
 		})
 	}

@@ -27,7 +27,8 @@ type BreakerConfig struct {
 	FailureRatio                                             float64
 	OpenFor                                                  time.Duration
 	IsFailure                                                func(client.AttemptResult) bool
-	OnChange                                                 func(from, to BreakerState)
+	// OnChange runs outside the state lock and must be safe for concurrent calls.
+	OnChange func(from, to BreakerState)
 }
 type Breaker struct {
 	cfg                                         BreakerConfig
@@ -151,7 +152,9 @@ func (b *Breaker) complete(g uint64, fail, ignore bool) {
 	}
 }
 
-// WithBreaker checks one logical attempt and records response headers, not body consumption.
+// WithBreaker checks each Toolkit attempt and records its outcome through
+// response headers. A Toolkit retry samples the breaker again. Transport
+// recovery within an attempt and later body reads are not separate samples.
 func WithBreaker(b *Breaker) client.AttemptMiddleware {
 	return func(next client.AttemptFunc) client.AttemptFunc {
 		if b == nil {

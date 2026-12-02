@@ -159,9 +159,16 @@ type Observer func(context.Context, Observation)
 
 // LoggingConfig controls metadata and opt-in allowlisted JSON log fields.
 type LoggingConfig struct {
-	Enabled, LogRequest, LogResponse, LogBody                       bool
-	MaxBodyLogBytes                                                 int64
-	RedactHeaders, RedactQuery, RedactJSONPaths, BodyJSONAllowPaths []string
+	Enabled, LogRequest, LogResponse, LogBody bool
+	MaxBodyLogBytes                           int64
+
+	// Deprecated: Request and response headers are omitted from logs.
+	// This field has no effect.
+	RedactHeaders []string
+	// Deprecated: URL queries are omitted from logs. This field has no effect.
+	RedactQuery []string
+
+	RedactJSONPaths, BodyJSONAllowPaths []string
 }
 
 func defaultLogging() LoggingConfig {

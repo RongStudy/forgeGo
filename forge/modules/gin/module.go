@@ -49,7 +49,9 @@ func WithDependencies(names ...string) Option {
 }
 
 // WithoutListener lets a caller serve the App's HTTPHandler in process or
-// through its own HTTP server and lifecycle.
+// through its own HTTP server. The caller must finish draining requests and
+// cleaning up hijacked connections before shutting down the App. The module
+// does not run WithShutdownHook callbacks in this mode.
 func WithoutListener() Option { return func(m *Module) { m.withoutListener = true } }
 
 // WithMiddleware replaces the default chain; nil restores the default.
@@ -57,11 +59,12 @@ func WithoutListener() Option { return func(m *Module) { m.withoutListener = tru
 func WithMiddleware(chain MiddlewareFactory) Option { return func(m *Module) { m.middle = chain } }
 
 // WithShutdownHook adds a hook for hijacked connections in registration order.
+// Hooks run only when the module shuts down its own listener.
 func WithShutdownHook(hook ShutdownHook) Option {
 	return func(m *Module) { m.hooks = append(m.hooks, hook) }
 }
 
-// Module owns a Gin engine, network listener, and HTTP Serve goroutine.
+// Module owns a Gin engine and, by default, its listener and HTTP Serve goroutine.
 type Module struct {
 	cfg             Config
 	app             *forge.App

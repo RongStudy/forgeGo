@@ -41,7 +41,7 @@ go get github.com/RongStudy/forgeGo/forge@latest
 # 如果只需要 Logger：go get github.com/RongStudy/forgeGo/toolkit/logger@latest
 ```
 
-项目中建议固定实际发布的版本。若要在首次发布前联调，先把
+项目中建议固定实际发布的版本，参见[版本和兼容性约定](docs/OPERATIONS.md#版本和兼容性)。若要在首次发布前联调，先把
 [`cmd/server`](examples/web-only/cmd/server) 和 [`configs/`](examples/web-only/configs) 复制到业务 Go Module，
 再用 `replace` 指向本地克隆：
 
@@ -69,10 +69,11 @@ GIN_MODE=release FORGE_ENV=production go run ./cmd/server
 
 ## 验证和目录
 
-本项目是**一个 Git 仓库、一个 Go Module**，包含多个可按需导入的包。
+本项目是**一个 Git 仓库、一个 Go Module**，包含多个可按需导入的包。构建审计检查包的导入图和指定示例的二进制，确认可选组件只在使用时参与编译和链接。各包仍共享根 `go.mod` 声明的模块依赖图和发布版本。
 
 ```bash
 make check                         # format、vet、prod/dev tests、race、build、依赖和符号审计
+make coverage                      # 关键包的语句覆盖率门槛，forge/dev 使用 dev tag
 make integration                   # 隔离 MySQL/Redis 容器、嵌入式 SQLite + 全量验证
 sh scripts/smoke.sh                 # HTTP、健康检查、实际 SIGTERM
 sh scripts/smoke-docker.sh          # 构建、运行和关闭生产容器

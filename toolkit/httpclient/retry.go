@@ -104,10 +104,14 @@ func WithRetry(policy RetryPolicy) CallOption {
 	}}
 }
 
-// WithIdempotencyKey explicitly sends the standard key; it does not enable retries.
+// WithIdempotencyKey sends the standard idempotency key. It leaves the Toolkit
+// retry policy unchanged. The Go transport can use the key when deciding
+// whether to replay a request, even with Toolkit retries disabled. The
+// receiving service is responsible for deduplicating operations.
 func WithIdempotencyKey(key string) CallOption { return withKey("Idempotency-Key", key) }
 
-// WithLegacyIdempotencyKey explicitly sends the legacy X-Idempotency-Key header.
+// WithLegacyIdempotencyKey sends the legacy X-Idempotency-Key header with the
+// same retry and delivery semantics as WithIdempotencyKey.
 func WithLegacyIdempotencyKey(key string) CallOption { return withKey("X-Idempotency-Key", key) }
 
 func withKey(name, key string) CallOption {
