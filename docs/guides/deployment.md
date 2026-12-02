@@ -4,10 +4,11 @@
 
 ## 构建和运行
 
-以下命令从仓库根目录构建 Web 示例。业务项目使用自己的入口和配置根。
+以下命令从仓库根目录构建 Web 示例。业务项目使用自己的入口和配置根。发布构建使用 Go `1.26.11`。
 
 ```sh
 go build -tags= -trimpath -o ./bin/server ./examples/web-only/cmd/server
+GIN_MODE=release FORGE_ENV=production FORGE_CONFIG_DIR=examples/web-only/configs ./bin/server -check-config
 GIN_MODE=release FORGE_ENV=production FORGE_CONFIG_DIR=examples/web-only/configs ./bin/server
 ```
 
@@ -42,10 +43,15 @@ curl -fsS http://127.0.0.1:8080/health/ready
 
 | 命令 | 覆盖范围 |
 |---|---|
-| `make check` | 工具链、格式、vet、默认与 dev 测试、race、构建及依赖审计 |
+| `make check` | Go 1.26.11 下的 goimports、vet、默认与 `dev` 测试、race、构建及依赖审计 |
+| `make fmt-check` | 通过 `golangci-lint v2.15.0` 检查 goimports 差异，与提交钩子使用同一配置 |
+| `make check-min-go` | 将 Go 1.26.0 放在 `PATH` 首位，运行默认与 `dev` 的构建、测试和 vet |
+| `make coverage` | 按包检查关键代码的语句覆盖率 |
 | `make audit-builds` | 审计生产与开发 watcher 隔离、通用数据库包与 SQLite 构建依赖 |
 | `make integration` | 使用 Docker 自动创建隔离的 MySQL 和 Redis 容器，并跑真实 SQLite 与示例验证 |
-| `sh scripts/smoke.sh` | 实际启动 Web 生产二进制、HTTP 健康检查及 SIGTERM |
+| `sh scripts/smoke.sh` | 执行 README 入门命令，验证独立业务模块的配置预检、HTTP 路由、健康检查及 SIGTERM |
 | `sh scripts/smoke-docker.sh` | 生产镜像构建、运行、健康探测及退出 |
+
+GitHub Actions 并行调度最低版本验证、Linux 常规检查、race、覆盖率与模糊测试、示例冒烟、服务集成、Docker 冒烟，以及 macOS 和 Windows 构建与测试。同一个 Job 内的命令按顺序执行。 [CI 工作流](../../.github/workflows/ci.yml)
 
 [运行与依赖升级](../OPERATIONS.md) · [现有验证记录](../IMPLEMENTATION.md)

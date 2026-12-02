@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+changed=$(git diff --cached --name-only --diff-filter=ACMRT -- '*.go' .golangci.yml)
+if [ -z "$changed" ]; then
+  exit 0
+fi
+
+snapshot=$(mktemp -d "${TMPDIR:-/tmp}/forge-pre-commit.XXXXXXXX")
+trap 'rm -rf "$snapshot"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+git -c core.autocrlf=false -c core.eol=lf checkout-index --all --prefix="$snapshot/"
+
+cd "$snapshot"
+if ! sh "$root/scripts/format-go.sh" --diff; then
+  printf 'Staged Go formatting check failed. Run make fmt and stage the intended formatting changes.\n' >&2
+  exit 1
+fi

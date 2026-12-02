@@ -6,7 +6,7 @@
 
 ## 启动一个应用
 
-这段代码可保存为业务模块的 `cmd/server/main.go`。准备实际存在的 `configs` 目录，并以 `FORGE_ENV=production GIN_MODE=release go run ./cmd/server` 启动。使用 Gin 和 Logger 的代码默认值时，配置目录可以为空。
+从空目录开始，请先运行仓库首页的 `web-only` 入门命令。下面展示在已有业务模块里手写 `cmd/server/main.go` 的方式。准备实际存在的 `configs` 目录，并以 `FORGE_ENV=production GIN_MODE=release go run ./cmd/server` 启动。使用代码默认值时，配置目录可以为空。 [可复制的入门命令](../../README.md#首次运行-http-应用)
 
 ```go
 package main
@@ -56,7 +56,7 @@ func main() {
 | `shutdown_timeout` | `15s` | 逆序关停的总预算 |
 | `health_timeout` | `2s` | 每个模块的 readiness 探针预算，同时受调用方 Context 约束 |
 | `health_total_timeout` | `5s` | 单次 readiness 的总预算。先检查必需模块，再用剩余预算检查可选模块 |
-| `config_watch` | `false` | 设为 `true` 时要求在 development 的 `dev` 构建中显式注册 watcher |
+| `config_watch` | `false` | 实验性。设为 `true` 时要求在 development 的 `dev` 构建中显式注册 watcher。 |
 
 `app.Settings()` 读取静态 App 设置。`app.Config()` 返回当前不可变快照。用 `Decode` 读业务配置，用 `Source` 查覆盖来源，用 `Redacted` 生成诊断视图。模块引入分为三个步骤。导入包决定构建依赖，`WithModules` 决定实例归属，配置的 `enabled` 决定是否初始化。未注册内置模块时可以省略其配置段，或只留 `enabled = false`。
 
@@ -84,6 +84,8 @@ GIN_MODE=release FORGE_ENV=production FORGE_CONFIG_DIR=examples/web-only/configs
 | `State()` / `Done()` | 状态观测 | `Done` 在正常关停或启动回滚完成后关闭。终态 App 需重新构造才能启动 |
 
 依赖先初始化、后关闭。同深度保留注册顺序。初始化或启动失败时，Forge 逆序停止所有已尝试初始化的模块，包括部分完成的模块。手动 `Start` 后用有效的 Context 发起 `Shutdown`。如果等待超时，可通过 `Done()` 等待清理完成，或再次调用 `Shutdown` 获取最终错误。
+
+自行托管 HTTP Server 时，先完成外部 Server 的关停，再调用 `app.Shutdown()`。 [Gin 外部 Server 关停顺序](gin.md#外部-http-server)
 
 ## 编写业务模块
 

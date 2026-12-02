@@ -21,7 +21,7 @@
 
 1. 先阅读依赖发布说明、安全公告和许可证，确认固定版本支持 Go 1.26.0。
 2. 显式输入版本升级，检查 `go.mod` 仍声明 `go 1.26.0`、`toolchain go1.26.11`。
-3. 运行 `make check`、`go mod verify`、`make integration` 与生产应用 smoke。
+3. 用 Go 1.26.11 运行 `make check`、`go mod verify`、`make integration` 和 `sh scripts/smoke.sh`。另将 Go 1.26.0 放到 `PATH` 首位并运行 `make check-min-go`，验证默认和 `dev` 构建的 `go build`、`go test` 与 `go vet`。
 4. 检查 `go list -deps` 和构建审计，不允许 fsnotify 进入生产图，不为仅 Web 应用引入 DB/Redis。
 5. 先在 test 环境验证实际配置、回滚与兼容性。数据库迁移由业务的独立部署流程负责。
 6. 生产以无 `dev` tag 构建，只复制应用和必要配置，不复制 Air、开发目录或临时文件。
@@ -33,16 +33,17 @@
 - 以根 Go Module 为单位发布 SemVer 标签。`v0.x` 阶段使用者应固定版本，所有有意的破坏性变更都要在发布说明中列出迁移步骤。
 - 从 `v1.0.0` 起，下表中稳定范围内的 Go API 与对应配置契约受兼容性承诺保护。Go API 以使用指南和 GoDoc 公开支持的行为为准，TOML 契约包含文档列出的字段、类型、默认值、含义和覆盖顺序。
 - 稳定版本用补丁号发布兼容修复，用次版本号发布兼容功能和弃用项。弃用的 Go API 在 GoDoc 中标记 `Deprecated:`，TOML 字段在配置参考中标记并注明迁移方式。移除稳定 API 或破坏配置兼容时升级主版本，并按 Go Modules 规则调整模块路径。
-- 每个标签附发布说明，按新增、修复、弃用和破坏性变更列出相关条目。注明最低 Go 版本、影响使用者的依赖变更和配置迁移。当前最低 Go 版本是 `1.26.0`，开发和发布验证使用 `1.26.11`。
+- 每个标签附发布说明，记录新增、修复、弃用、破坏性变更和实验范围变化。注明受影响的 Go API 或 TOML 字段、迁移步骤、最低 Go 版本和影响使用者的依赖变更。开发和发布构建使用 `1.26.11`，CI 另用 `1.26.0` 验证最低版本。
 
-下表列出首个稳定版的承诺范围。稳定版发布前适用上面的 `v0.x` 规则。
+首个稳定版优先稳定 Forge 生命周期、配置、日志、Gin 和数据库接入路径。稳定版发布前适用上面的 `v0.x` 规则。
 
 | 范围 | 包与配置 |
 |---|---|
-| 稳定范围 | `forge` 的应用装配、模块、健康探针和生命周期。`forge/modules/gin`、`gin/gintest`、`logger`、`database`、`gorm`、`gorm/mysql`、`redis`、`httpclient` 的公开接口。对应模块路径以 `forge/modules/` 开头。 |
-| 稳定范围 | `toolkit/config`、`logger`、`logcontext`、`database`、`database/mysql`、`redis`、`httpclient`、`httpclient/resilience`、`collection` 的公开接口。对应 Toolkit 路径以 `toolkit/` 开头。 |
-| 稳定配置 | `app.toml` 和上述模块文档列出的 TOML，包括 HTTP 命名服务文件及其合并顺序。标注为实验性的字段适用实验范围。 |
-| 实验范围 | `forge/dev` 的配置监听接口，`forge.App.RegisterConfigWatcher`、`forge.App.ReloadConfig` 和 `forge.ConfigWatchStarter`，以及 `app.config_watch`。这些开发期接口和字段可在发布说明中注明变更后调整。 |
+| 稳定核心 | `forge` 的 App 装配、模块、健康探针和生命周期。`forge/modules` 下的 `gin`、`gin/gintest`、`logger`、`database`、`gorm`、`gorm/mysql`，以及 `toolkit` 下的 `config`、`logger`、`logcontext`、`database`、`database/mysql` 的已公开支持接口。 |
+| 稳定的可选路径 | `forge/modules/redis`、`toolkit/redis`、`toolkit/collection` 的现有公开接口。出站 HTTP 仅承诺 `forge/modules/httpclient` 的命名客户端装配与生命周期，以及 `toolkit/httpclient` 中的普通请求、JSON／字节／文本响应、客户端生命周期和现有重试与目标校验规则。 |
+| 稳定配置 | `app.toml` 和上述模块文档列出的稳定 TOML 字段，包括普通 HTTP 命名服务的发现和合并顺序。 |
+| 实验范围 · 开发期 | `forge/dev` 的配置监听接口，`forge.App.RegisterConfigWatcher`、`forge.App.ReloadConfig`、`forge.ConfigWatchStarter` 和 `app.config_watch`。 |
+| 实验范围 · 出站 HTTP | `Stream`、`Replayable`、`Multipart`、下载和 SSE，以及相应的选项和 TOML 字段。自定义 Transport、原生逃生接口、认证与签名扩展、钩子和观测接口、`WithClientOptions`、`WithCredentialBinding`、`credential_binding` 和 `toolkit/httpclient/resilience` 也适用实验范围。参见 [HTTP Client 接口范围](guides/httpclient.md#接口稳定性)。 |
 
 稳定范围由本项目拥有的 API 和行为组成。底层 Gin、GORM、Redis、Zap 和 Go 标准库的原生 API 按各自的兼容规则演进。`internal` 包和示例程序由项目维护，可随实现和示例更新。
 

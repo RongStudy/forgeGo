@@ -1,25 +1,31 @@
 #!/bin/sh
-# Exercise the actual production application and graceful SIGTERM.
+# Execute the README bootstrap and exercise the copied production application.
 set -eu
 cd "$(dirname "$0")/.."
 temp=$(mktemp -d "${TMPDIR:-/tmp}/forge-smoke.XXXXXXXX")
-trap 'rm -f "$temp/server"; rmdir "$temp"' EXIT
-go build -tags= -o "$temp/server" ./examples/web-only/cmd/server
-python3 - "$temp/server" <<'PY'
+trap 'rm -rf "$temp"' EXIT
+python3 - "$temp" <<'PY'
 import json
 import os
+from pathlib import Path
 import queue
+import re
 import subprocess
 import sys
 import threading
 import urllib.request
 
-env = dict(os.environ, FORGE_ENV="production", GIN_MODE="release",
-           FORGE_SERVER_ADDR="127.0.0.1:0",
-           FORGE_CONFIG_DIR="examples/web-only/configs")
-for key in ("FORGE_LOGGER_OUTPUT", "FORGE_LOGGER_FILENAME", "FORGE_LOGGER_MIN_LEVEL"):
+work = Path(sys.argv[1]).resolve()
+env = dict(os.environ, TMPDIR=str(work), GOWORK="off", GOTOOLCHAIN="local",
+           FORGE_ENV="production", GIN_MODE="release", FORGE_SERVER_ADDR="127.0.0.1:0")
+for key in ("FORGE_CONFIG_DIR", "FORGE_LOGGER_OUTPUT", "FORGE_LOGGER_FILENAME", "FORGE_LOGGER_MIN_LEVEL"):
     env.pop(key, None)
-with subprocess.Popen([sys.argv[1]], env=env, stdout=subprocess.PIPE,
+readme = Path("README.md").read_text(encoding="utf-8")
+bootstrap = re.search(r"^```bash\n(forge_src=.+?)^```$", readme, re.MULTILINE | re.DOTALL)
+assert bootstrap is not None, "README quickstart command block is missing"
+subprocess.run(["sh", "-e", "-c", bootstrap[1]], env=env, check=True, timeout=90)
+(app_dir,) = work.glob("forge-hello.*")
+with subprocess.Popen(["./server"], cwd=app_dir, env=env, stdout=subprocess.PIPE,
                       text=True) as proc:
     lines = queue.Queue()
     def read():
@@ -31,15 +37,18 @@ with subprocess.Popen([sys.argv[1]], env=env, stdout=subprocess.PIPE,
         line = json.loads(lines.get(timeout=15))
         assert line["message"] == "HTTP listener started", line
         root = "http://" + line["addr"]
-        for route, key, expected in (("/", "service", "forge-web"),
+        for route, key, expected in (("/", "service", "forge-hello"),
                                       ("/health/live", "live", True),
                                       ("/health/ready", "ready", True)):
             with urllib.request.urlopen(root + route, timeout=5) as response:
                 assert response.status == 200
                 assert json.load(response)[key] == expected
+        with urllib.request.urlopen(root + "/hello", timeout=5) as response:
+            assert response.status == 200
+            assert response.read() == b"hello"
         proc.terminate()
         assert proc.wait(timeout=20) == 0, "SIGTERM was not graceful"
-        print("PASS: example HTTP routes, health, and actual SIGTERM shutdown")
+        print("PASS: README quickstart, configuration preflight, custom route, health, and SIGTERM")
     finally:
         if proc.poll() is None:
             proc.kill()

@@ -1,4 +1,6 @@
 // Package httpclient provides bounded, explicitly owned outbound HTTP clients.
+// Streaming, replayable body factories, multipart, downloads, SSE, custom
+// transports, native access, and pipeline extensions are experimental.
 package httpclient
 
 import (

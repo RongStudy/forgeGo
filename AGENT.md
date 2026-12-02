@@ -16,7 +16,7 @@
 ## Go 版本强制约束
 
 - 所有 Go Modules 的 `go.mod` 必须声明 `go 1.26.0`，最低支持版本为 Go 1.26.0。
-- 本仓库开发、CI 和发布构建统一使用 Go `1.26.11`；根模块建议声明 `toolchain go1.26.11`。
+- 本仓库开发、主 CI 和发布构建使用 Go `1.26.11`，根模块建议声明 `toolchain go1.26.11`。最低版本 CI 单独使用 Go `1.26.0` 执行 `make check-min-go`。
 - 未来拆分的每个 Module 都必须独立声明 `go 1.26.0`。
 - 新增依赖必须兼容 Go 1.26；禁止引入要求 Go 1.27+ 的依赖或 API。
 - 不得因为升级依赖而自动抬高 `go` directive 或 `toolchain`；如确需变更，先更新设计文档、CI 和开发环境。
@@ -157,7 +157,7 @@ Gin Module 使用 `http.Server` 管理服务生命周期，必须支持 ReadHead
 
 ### 5.1 Go 代码
 
-- 遵循 `gofmt`、`go vet` 和 Effective Go。
+- 使用 `make fmt` 运行 `goimports`，并遵循 `go vet` 和 Effective Go。
 - 公共 API 必须有 GoDoc 注释。
 - 错误使用 `%w` 包装，定义稳定 sentinel errors 或 typed errors。
 - context 作为第一个参数传入可能阻塞的 I/O 操作。
@@ -194,11 +194,11 @@ Gin Module 使用 `http.Server` 管理服务生命周期，必须支持 ReadHead
 
 ## 6. 必需验证命令
 
-完成每个 Phase 后至少运行以下命令。CI 与本地基线统一为 Go 1.26.11：
+完成每个 Phase 后至少运行以下命令。主 CI 与本地开发基线为 Go 1.26.11：
 
 ```bash
 go version
-gofmt -w .
+make fmt-check
 go vet ./...
 go test ./...
 go test -race ./...

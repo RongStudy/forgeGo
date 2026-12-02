@@ -1,7 +1,7 @@
 # Toolkit Config
 
 独立于 Forge 的同步 TOML 配置组件。无全局配置实例、`init()` 注册、watcher、
-后台 Goroutine 或外部服务连接。最低 Go 1.26.0，仓库验证使用 Go 1.26.11。
+后台 Goroutine 或外部服务连接。最低 Go 1.26.0，开发工具链使用 Go 1.26.11。 [双工具链验证](../../docs/guides/deployment.md#验收命令)
 
 ## 加载配置
 

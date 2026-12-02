@@ -2,9 +2,11 @@
 
 **设计基准。** 2A–2D 的实现范围和验证结果见 [实施说明](httpclient-implementation.md)，使用说明见 [Toolkit HTTP Client](../../toolkit/httpclient/README.md)。底层选型保持不变：Go 标准库 `net/http` + `*http.Transport` 是唯一默认引擎。[研究报告](httpclient-research.md)保留选型、证据与实施路线。
 
+首个稳定版承诺覆盖的接口和实验配置以[HTTP Client 使用指南](../guides/httpclient.md#接口稳定性)为准。
+
 ## A. Package 结构
 
-沿用根模块 `github.com/RongStudy/forgeGo`（最低 Go 1.26.0；开发、CI 1.26.11）。下列布局是后续实现计划，不是本次创建的目录；小文件可合并，公共包边界不变。
+沿用根模块 `github.com/RongStudy/forgeGo`。最低 Go 1.26.0，开发和主 CI 使用 Go 1.26.11。下列布局记录实现计划。小文件可合并，公共包边界保持一致。
 
 | 路径 | 职责 |
 |---|---|
@@ -490,7 +492,7 @@ var (
 | `DefaultSSEOptions()` | 行 `64 KiB`、事件 `1 MiB`；`HeartbeatTimeout=0` 继承客户端 stream idle，`MaxReconnects=0`（关闭）；重连起始 `1s`、上限 `30s`，默认 parser。 | 非零 heartbeat 仅收紧客户端读空闲限；设 1–10 次才启用重连，节流服从同一逻辑流 deadline，服务端 `retry` 可在已验证区间内影响延时；204 停止。自定义 parser 仍经过 bounded reader，必须执行同等行/事件限额，核心再次约束输出事件和 ID。 |
 | 文件下载 | `DownloadOptions{}` 无进度、不覆盖、不同步磁盘。 | 同目录临时文件，成功后提交。无覆盖必须用平台原子 no-replace，不支持时 `ErrAtomicPublishUnsupported`；明确 `Replace` 才原子替换，`SyncFile` 只同步该文件，不承诺目录 fsync 或断电恢复。 |
 
-默认值可经 §D 配置或 `Config` 覆盖，必要的跨字段约束不变。`public_only` 不是对所有拓扑的 SSRF 保证，需配合可信 DNS 与出口 ACL；拒绝不受控 Host/SNI/代理/Dial/TLS 自定义，按可信服务和公网址分离。Go 1.26.11 是验证基线，最低 1.26.0 仍需单独构建验证。
+默认值可经 §D 配置或 `Config` 覆盖，必要的跨字段约束不变。`public_only` 不是对所有拓扑的 SSRF 保证，需配合可信 DNS 与出口 ACL；拒绝不受控 Host/SNI/代理/Dial/TLS 自定义，按可信服务和公网址分离。Go 1.26.11 用于主 CI 和协议专项验证。最低 Go 1.26.0 的独立验证见[实施记录](../IMPLEMENTATION.md#最低-go-版本与业务入门验证2026-12-02)。
 
 ## D. 公共 HTTP 与命名服务的多文件配置
 

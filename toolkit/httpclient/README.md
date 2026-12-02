@@ -41,4 +41,6 @@ func catalog(ctx context.Context) (out map[string]any, err error) {
 - 在 `New` 时注册 `WithAuthenticator`、`WithSigner`、`WithObserver` 或 `WithAttemptMiddleware`。`WithCookieJar` 默认关闭，只能借入专用 HTTPS 同源 Jar；不要跨会话共用。可选的 [`resilience`](resilience) 包提供进程内限速、并发限制与熔断。
 - `Multipart` 流式读取文件；`Download` 校验 200 后写入调用者的 writer，`DownloadFile` 先写同目录临时文件再原子发布（默认不覆盖）。`OpenSSE` 返回调用者关闭的流；`ReceiveSSE` 可按显式策略重连。下载断点续传、并行分段下载、HTTP/3 不属于本版。
 
+普通请求、JSON／字节／文本响应和客户端生命周期属于首个稳定版的计划范围。流式传输、上传、下载、SSE、可插拔扩展、自定义 Transport、原生访问和熔断属于实验范围。 [HTTP Client 接口稳定性](../../docs/guides/httpclient.md#接口稳定性)
+
 Forge 集成、应用侧 OAuth2 / OTel / Prometheus 接入方式与测试结果见 [实施说明](../../docs/toolkit/httpclient-implementation.md)，完整行为契约见 [API 设计](../../docs/toolkit/httpclient-api-design.md)。

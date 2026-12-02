@@ -53,4 +53,6 @@ GOTOOLCHAIN=local go test -mod=readonly ./toolkit/httpclient -run '^$' -fuzz '^F
 GOTOOLCHAIN=local go test -mod=readonly ./toolkit/httpclient -run '^$' -bench '^BenchmarkDoJSON$' -benchmem
 ```
 
-Go 1.26.11（darwin/arm64）下 `make check`、两项短时 fuzz 与 JSON benchmark 已通过；Windows/amd64 通过交叉构建，尚未在 Windows 运行文件测试。最低版本 Go 1.26.0 的独立验证受工具链下载/校验失败阻塞；未修改版本声明或关闭校验以绕过。本地 benchmark 只测内存响应，不代表真实网络吞吐，也不把短时 fuzz 当成穷举验证。HTTP/2 已验证 TLS 协商和连接复用；针对各类 GOAWAY 或拒绝流帧的专项计数未执行。
+Go 1.26.11（darwin/arm64）下 `make check`、两项短时 fuzz 与内存响应 JSON benchmark 已通过。Go 1.26.0 在 macOS arm64 上通过默认和 `dev` 的全仓构建、测试与 `go vet`。提交 `24cdb04` 的 macOS 和 Windows 原生 CI 构建与测试均通过。 [最低版本验证记录](../IMPLEMENTATION.md#最低-go-版本与业务入门验证2026-12-02) · [GitHub Actions](https://github.com/RongStudy/forgeGo/actions/runs/46876303551)
+
+HTTP/2 专项验证覆盖 TLS 协商和连接复用。针对各类 GOAWAY 或拒绝流帧的专项计数未执行。

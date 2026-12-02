@@ -2,9 +2,11 @@
 
 各模块的完整用法、配置默认值和常见错误见[使用指南](guides/README.md)。
 
+第一次创建业务应用时，按仓库首页的步骤复制 `web-only`，建立独立 Go Module，注册 `/hello` 路由，准备 TOML 并启动服务。该示例只依赖 Gin 和 Logger，适合先跑通配置预检、健康探针和关停流程。 [可复制的入门命令](../README.md#首次运行-http-应用)
+
 ## 应用装配
 
-复制完整的 [`examples/web-only/cmd/server`](../examples/web-only/cmd/server) 目录。`main.go` 负责装配和启动，`router.go` 注册路由，`controller.go` 处理接口请求。保留两个 `watch_*.go` 构建文件。导入根模块的 `forge`、`forge/modules/gin` 与 `forge/modules/logger`。
+模板中的 `main.go` 负责装配和启动，`router.go` 注册路由，`controller.go` 处理接口请求。保留两个 `watch_*.go` 构建文件。模板导入根模块的 `forge`、`forge/modules/gin` 与 `forge/modules/logger`。 [模板源码](../examples/web-only/cmd/server)
 业务项目不需要导入数据库和 Redis 适配器，除非它确实使用它们。
 
 1. 在 main 创建 `ginmodule.New(ginmodule.WithRoutes(register))`，回调接收 `*forge.App` 与 `*gin.Engine`。
@@ -56,11 +58,9 @@ GORM 请求使用 `db.WithContext(c.Request.Context())`，纯 SQL 用 `QueryCont
 - `/health/live` 反映进程状态；`/health/ready` 汇总启用的必要依赖，关键服务报告失败或应用开始停机后立即取消就绪。可覆写路径或设为空禁用。
 - 默认包含 Recovery、请求 ID 和安全访问日志；CORS 显式启用。只从配置的代理信任转发信息。
 - 禁用 Gin 的自动尾斜杠重定向：未匹配路径走正常中间件，需要重定向时请显式注册路由。
-- 使用 `WithMiddleware` 自定义顺序或替换链；用 `WithShutdownHook` 处理 WebSocket 等被劫持连接。
-  hook 在停止接受新连接后与普通请求排空并行执行，必须遵守停机 Context。
+- 使用 `WithMiddleware` 自定义顺序或替换链。由 Forge 托管监听时，`WithShutdownHook` 可处理 WebSocket 等被劫持连接。使用 `WithoutListener()` 自行托管时，调用方先排空外部 Server 并清理升级连接，再调用 `app.Shutdown()`。 [Gin 关停顺序](guides/gin.md#健康探针和关停)
 - Gin Mode 是上游进程全局设置。配置值非空时必须与进程设置匹配；Forge 不会在每个 App 修改全局模式。
-- 开发 watcher 通过 `dev.Enable(app, opts)` 在 Start 前明确注册，由 App 持有并关闭。
-  默认监听初始配置文件所在目录；可用 `Files`、`Dirs`、`Recursive`、`Debounce` 明确控制范围。
+- 实验性的开发 watcher 通过 `dev.Enable(app, opts)` 在 `Start` 前注册，由 App 持有并关闭。默认监听初始配置文件所在目录。用 `Files`、`Dirs`、`Recursive`、`Debounce` 控制范围。 [开发与配置热加载](guides/development.md)
 - 默认只允许 logger minimum level 热更新；明确注册为动态的业务 Section 可通过新快照读取。
   模块可以实现 `config.ReloadParticipant`。地址、数据库凭据、输出文件和模块启停需要重启。
 - 不将数据库原始错误、请求内容、配置真实值或 panic 堆栈返回客户端。

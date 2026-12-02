@@ -78,6 +78,15 @@ func Load(ctx context.Context, app *forge.App, id string) (Item, error) {
 
 用 `NewRequest` 搭配 `WithPathParams`、`WithQuery(url.Values)`、`WithHeaders(http.Header)` 和 `WithBody`。例如 `v1/` 基址配 `items/42` 得到 `/v1/items/42`，以 `/` 开头的目标会从站点根解析。请求级的 `WithTimeout`、`WithResponseLimit`、`WithRoute`、`WithRetry` 等传给 `Do` 类执行方法。可用 `GetJSON`、`PostJSON` 缩短常规调用。
 
+## 接口稳定性
+
+首个稳定版优先承诺普通请求构造、JSON／字节／文本响应、命名客户端装配和关停，以及现有重试与目标校验规则。
+
+- **实验性流式接口。** `Stream`、`Replayable`、`Multipart`、`Download`、`DownloadFile`、`OpenSSE` 和 `ReceiveSSE`。配置中的 `stream_timeout`、`stream_idle_timeout`、`max_stream_body_bytes`、`max_download_body_bytes`、`max_multipart_parts` 和 `max_multipart_metadata_bytes` 也属于实验范围。
+- **实验性扩展接口。** 自定义 Transport、`RoundTripper` 和 `UnsafeHTTPClient` 原生访问、认证和签名扩展、Cookie Jar、请求钩子、观察者、自定义解码器和 `toolkit/httpclient/resilience`。Forge 的 `WithClientOptions`、`WithCredentialBinding` 和 TOML `credential_binding` 同属实验范围。
+
+实验接口或配置变更将在版本说明中列出，包含受影响的调用方式和迁移步骤。 [版本和兼容性](../OPERATIONS.md#版本和兼容性)
+
 ## 请求类型和响应所有权
 
 | 调用 | 行为 |

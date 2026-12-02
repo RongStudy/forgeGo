@@ -1,4 +1,5 @@
 // Package resilience provides opt-in, process-local HTTP admission and circuit breakers.
+// The resilience API is experimental.
 package resilience
 
 import (

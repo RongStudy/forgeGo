@@ -1,17 +1,27 @@
 GO := go
 GO_VERSION := go1.26.11
+MIN_GO_VERSION := go1.26.0
 
-.PHONY: check-toolchain fmt fmt-check vet test race test-dev race-dev build build-dev audit-builds coverage integration check
+.PHONY: check-toolchain check-min-go install-hooks fmt fmt-check vet test race test-dev race-dev build build-dev audit-builds coverage integration check
 
 check-toolchain:
 	@$(GO) version
 	@test "$$($(GO) env GOVERSION)" = "$(GO_VERSION)" || { echo "Go 1.26.11 is required"; exit 1; }
 
+check-min-go: export GOTOOLCHAIN := local
+check-min-go:
+	@$(GO) version
+	@test "$$($(GO) env GOVERSION)" = "$(MIN_GO_VERSION)" || { echo "$(MIN_GO_VERSION) is required on PATH"; exit 1; }
+	$(MAKE) vet test test-dev build build-dev
+
+install-hooks:
+	git config --local core.hooksPath .githooks
+
 fmt:
-	gofmt -w .
+	sh scripts/format-go.sh
 
 fmt-check:
-	@test -z "$$(gofmt -l .)" || { gofmt -l .; exit 1; }
+	sh scripts/format-go.sh --diff
 
 vet:
 	$(GO) vet -tags= ./...

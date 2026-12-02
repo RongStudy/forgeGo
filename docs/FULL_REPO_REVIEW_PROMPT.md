@@ -9,7 +9,7 @@
 3. **以有效契约与源码为准。** 先读 [`AGENT.md`](../AGENT.md)、根 [`README.md`](../README.md)、`go.mod`、`go.sum`、[`DESIGN.md`](DESIGN.md)、[`FORGE_DESIGN.md`](FORGE_DESIGN.md)、[`TOOLKIT_DESIGN.md`](TOOLKIT_DESIGN.md)、[`IMPLEMENTATION.md`](IMPLEMENTATION.md) 以及 Collection 的[现行 API](toolkit/utility-functions-api-design.md)和 HTTP Client 的[设计](toolkit/httpclient-api-design.md)、[实施边界](toolkit/httpclient-implementation.md)。旧会话是回归线索；先核实现状，不重复报告已修问题，也不把明确延后的设计当缺陷。设计与实现不一致时列出双方证据，不自行选择新契约。
 4. **安全验证仅限受控、本地和防御性场景。** 允许非破坏性的本地验证，临时输出写入仓库外，不使用真实生产凭据、不连接生产服务、不编写利用代码或攻击流程。脚本运行前先读其副作用；只读模式下，可能写文件、生成 fuzz 语料或格式化代码的验证放在仓库外副本。未授权使用网络、容器或安装工具时标记未验证，不擅自拉镜像、启服务或改设置。
 
-项目边界：最低 **Go 1.26.0**，开发/CI **1.26.11**；一个 Module、多个独立可导入包，路径大小写保持 `github.com/RongStudy/forgeGo`。无 Forge CLI、默认全局 App 或默认全局出站 Client。源码编译重启由外部开发工具负责，Forge 生产构建不含开发配置 watcher。
+项目最低支持 **Go 1.26.0**，开发和主 CI 使用 **1.26.11**，最低版本由独立 CI 任务验证。项目使用一个 Module 和多个独立可导入包，路径大小写保持 `github.com/RongStudy/forgeGo`。无 Forge CLI、默认全局 App 或默认全局出站 Client。源码编译重启由外部开发工具负责，Forge 生产构建不含开发配置 watcher。
 
 ## 2. 各区域必审事项
 
@@ -65,7 +65,7 @@ go test -mod=readonly -race -tags=dev -count=2 ./toolkit/config ./forge/dev ./fo
 ```
 
 - **生产隔离**：`make audit-builds` 现有脚本覆盖 web-only 的 watcher、DB/Redis 等门；若要对未注册的 HTTP Adapter 作出结论，额外查看 web-only 的 `go list -tags= -deps`、相应二进制符号和实际 `forge.WithModules`，不能把脚本既有输出说成已经检查了所有 HTTP 依赖。检查有/无 HTTP 模块两个路径，并分开根模块声明与最终链接。
-- **Go 双基线与平台**：在已具备的 Go 1.26.0 工具链下用 `GOTOOLCHAIN=local` 独立构建、测试；不能用 1.26.11 成功或 `go.mod` 声明代替。受工具链下载或校验阻塞时如实记录，不通过关闭校验或提高最低版本绕过。CI 在 Windows 和 macOS 原生运行默认及 `dev` 构建和测试。交叉构建结果与原生测试结果分别报告。
+- **Go 双基线与平台**：使用 Go 1.26.0 执行 `make check-min-go`，该命令使用 `GOTOOLCHAIN=local` 验证默认和 `dev` 的构建、测试及 `go vet`。受工具链下载或校验阻塞时如实记录，并保持工具链校验开启。CI 在 Windows 和 macOS 原生运行默认及 `dev` 构建和测试。交叉构建结果与原生测试结果分别报告。
 - **HTTP 专项**：选测重放边界、异常响应、CookieJar、文件/SSE、限流熔断、配置继承、工作树实际的 dev watcher。H1 对端计数、Toolkit 次数和 Go 实际连接/stream 是不同指标；H2 ALPN/复用的通过不能替代 GOAWAY/流拒绝恢复专项。所有受控网络 fixture 用回环或内存 transport，不访问生产服务。
 - **Fuzz/benchmark**：在仓库外可写副本中按需执行 `FuzzUnique`、`FuzzToMap`、`FuzzSSEParser`、`FuzzSuggestedFilename`（分别有界运行，每次一个目标），以及 Collection / `BenchmarkDoJSON` 的短时 `-benchmem`。写明时长、种子、执行数与失败语料；短时 fuzz 非穷举，内存响应 benchmark 非真实端到端吞吐。
 - **部署检查**：有授权且环境就绪时，再跑 `scripts/integration.sh`、`scripts/smoke.sh`、`scripts/smoke-air.sh`（默认和 `dev-air`）与 `scripts/smoke-docker.sh`。核对真实 MySQL/Redis 未跳过、HTTP/SIGTERM、独立业务模块、CompileDaemon/Air 与应用内配置监听的区分、实际镜像许可与非 root。使用只读模式时，把会格式化或构建写入的脚本放到仓库外副本。不把本地 CI 命令等同于远端 GitHub Actions。

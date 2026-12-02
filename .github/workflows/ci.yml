@@ -8,6 +8,17 @@ permissions:
   contents: read
 
 jobs:
+  minimum-go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+      - name: Verify the minimum Go version with production and development packages
+        env:
+          GOFLAGS: -mod=readonly
+        run: make check-min-go
   check:
     runs-on: ubuntu-latest
     steps:
@@ -16,14 +27,36 @@ jobs:
         with:
           go-version: '1.26.11'
           cache: false
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+          install-only: true
       - name: Verify toolchain, formatting, tests, and production/development builds
         env:
           GOTOOLCHAIN: local
         run: |
           go mod verify
           go mod tidy -diff
-          make check
+          make check-toolchain fmt-check vet test test-dev build build-dev audit-builds
           GOFLAGS=-tags=dev make audit-builds
+  race:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+      - name: Run the race detector for production and development packages
+        env:
+          GOTOOLCHAIN: local
+        run: make race race-dev
+  coverage-and-fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
       - name: Check critical package coverage and fuzz configuration and URLs
         env:
           GOTOOLCHAIN: local
@@ -31,7 +64,16 @@ jobs:
           make coverage
           go test ./toolkit/config -run '^$' -fuzz '^FuzzLoadLayerMerge$' -fuzztime=5s -parallel=2
           go test ./toolkit/httpclient -run '^$' -fuzz '^FuzzRequestPathParameter$' -fuzztime=5s -parallel=2
-      - name: Verify HTTP health and SIGTERM on the example binary
+  example-smoke:
+    runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+      - name: Verify the copied application quickstart, HTTP health, and SIGTERM
         run: sh scripts/smoke.sh
       - name: Verify copied business module and external development reload
         run: sh scripts/smoke-air.sh
@@ -43,11 +85,24 @@ jobs:
         with:
           go-version: '1.26.11'
           cache: true
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+          install-only: true
       - name: Verify actual MySQL, Redis, and SQLite lifecycle
         env:
           GOTOOLCHAIN: local
         run: sh scripts/integration.sh
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
       - name: Build and run the production Docker example
+        env:
+          GOTOOLCHAIN: local
         run: sh scripts/smoke-docker.sh
   platform:
     strategy:

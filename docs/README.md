@@ -1,6 +1,6 @@
 # Forge + Toolkit 文档
 
-从[按模块组织的使用指南](guides/README.md)查阅 API、配置、代码示例和排障。下面的设计规格、依赖记录和实施说明适合维护者进一步阅读。
+首次创建业务应用时，从 `web-only` 模板开始。日常开发按模块查阅 API、配置和排障。发布前检查工具链及接口兼容范围。 [可复制的入门命令](../README.md#首次运行-http-应用) · [使用指南](guides/README.md) · [发布与兼容性](OPERATIONS.md#版本和兼容性)
 
 ## 文件说明
 
@@ -22,12 +22,12 @@
 | [`toolkit/httpclient-api-design.md`](toolkit/httpclient-api-design.md) | HTTP Client、命名服务 TOML、Forge 装配和关闭契约 |
 | [`toolkit/httpclient-implementation.md`](toolkit/httpclient-implementation.md) | HTTP Client 实施、Forge 多文件配置、可选适配和实际验证范围 |
 | [`QUICKSTART.md`](QUICKSTART.md) | Forge App、路由、模块原生对象和开发 watcher |
-| [`OPERATIONS.md`](OPERATIONS.md) | 排障、运行边界和升级验证 |
+| [`OPERATIONS.md`](OPERATIONS.md) | 排障、双工具链验证、稳定和实验接口的兼容范围 |
 | [`../examples/README.md`](../examples/README.md) | 六种示例、Air 开发和生产 Docker |
 
 可复制的 Web 业务模板、`.air.toml` 和业务 Makefile 位于 [`../examples/web-only/`](../examples/web-only/)。
 
-## 推荐阅读顺序
+## 维护者阅读顺序
 
 1. [`../AGENT.md`](../AGENT.md)
 2. `DESIGN.md`

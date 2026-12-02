@@ -4,6 +4,8 @@
 
 `toolkit/httpclient/resilience` 提供进程内的限速、并发门控和熔断，三个能力可以单独使用。通过 `httpclient.WithAttemptMiddleware` 安装到独立客户端。Forge 使用 `httpmodule.WithClientOptions(name, option)` 将同一选项配置给命名服务。
 
+这些接口属于实验范围，升级时请查阅版本说明。 [HTTP Client 接口稳定性](httpclient.md#接口稳定性)
+
 ```go
 package downstream
 
