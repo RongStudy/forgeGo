@@ -91,6 +91,37 @@ func verify(t *testing.T, events []string, want ...string) {
 	}
 }
 
+func TestModuleLifecycleContextsBindOwningApp(t *testing.T) {
+	other := app(t)
+	var got []*forge.App
+	recordApp := func(ctx context.Context) error {
+		got = append(got, forge.FromContext(ctx).App())
+		return nil
+	}
+	m := &testModule{
+		name:  "worker",
+		init:  func(ctx context.Context, _ *forge.App) error { return recordApp(ctx) },
+		start: recordApp,
+		stop:  recordApp,
+	}
+	a := app(t, forge.WithModules(m))
+	ctx := other.Context(t.Context())
+	if err := a.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, []*forge.App{a, a, a}) {
+		t.Fatal("Init, Start, and Stop must all use the owning App")
+	}
+	unbound := forge.FromContext(t.Context())
+	if unbound.App() != nil {
+		t.Fatal("unbound context inherited an App")
+	}
+	unbound.Info("safe to call without an App")
+}
+
 func TestStableDependencyLayersAndReverseStop(t *testing.T) {
 	var events []string
 	child := record("child", &events)

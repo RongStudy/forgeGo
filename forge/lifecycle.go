@@ -60,7 +60,8 @@ func (a *App) start(ctx context.Context) error {
 		return ErrAppAlreadyRunning
 	}
 	a.state = StateInitializing
-	run, cancel := context.WithCancel(ctx)
+	lifetime, cancel := context.WithCancel(ctx)
+	run := a.Context(lifetime)
 	a.run, a.cancel = run, cancel
 	reload, cancelReload := context.WithCancel(run)
 	a.reloadCtx, a.cancelReload = reload, cancelReload
@@ -244,6 +245,7 @@ func (a *App) completeShutdown(ctx context.Context) {
 }
 
 func (a *App) finish(ctx context.Context, terminal State) error {
+	ctx = a.Context(ctx)
 	a.mu.Lock()
 	a.state = StateStopping
 	if a.cancelReload != nil {

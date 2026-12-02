@@ -38,9 +38,9 @@ func StartWithOptions(t testing.TB, ginOpts []gin.Option, opts ...forge.Option) 
 	if err := app.Start(t.Context()); err != nil {
 		t.Fatalf("start Forge test app: %v", err)
 	}
-	engine, err := gin.Get(app)
+	handler, err := gin.HTTPHandler(app)
 	if err != nil {
 		t.Fatalf("get Forge test handler: %v", err)
 	}
-	return engine.Handler()
+	return handler
 }

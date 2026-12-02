@@ -37,6 +37,8 @@ func Server() *ginmodule.Module {
 
 用 `gintest.Start(t, routes, appOptions...)` 返回 `http.Handler`，再调用 `ServeHTTP`。测试默认用 `test` 环境、空的临时配置目录和真实中间件，自动随测试释放 App。需要传入生产路由、中间件和依赖设置时，使用 `gintest.StartWithOptions(t, ginOptions, appOptions...)`。`forge.WithConfigDir` 可指向测试夹具，`forge.WithModules` 可为测试提供其他实际或替代模块。
 
+调用方使用 `WithoutListener` 自己托管 HTTP 时，可通过 `ginmodule.HTTPHandler(app)` 取得带 App Context 绑定的 `http.Handler`。`ginmodule.Get(app)` 返回原生 `*gin.Engine`。App Context 在 HTTP 入口绑定，Gin 路由可使用完整的中间件容量。
+
 ```go
 package routes_test
 

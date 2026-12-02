@@ -93,6 +93,9 @@ func (a *App) Log(ctx context.Context, level slog.Level, message string, attrs .
 // The public App and Context logging methods share this call depth so logging
 // adapters can report their caller consistently.
 func (a *App) logEvent(ctx context.Context, level slog.Level, message string, attrs []slog.Attr) {
+	if a == nil {
+		return // FromContext was called with an unbound context.
+	}
 	a.mu.RLock()
 	log := a.log
 	a.mu.RUnlock()

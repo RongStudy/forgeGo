@@ -143,6 +143,9 @@ func TestForgeLoggingReportsCallSite(t *testing.T) {
 	ctx := a.Context(t.Context())
 	_, file, contextLine, _ := runtime.Caller(0)
 	ctx.Info("context")
+	bound := forge.FromContext(context.WithoutCancel(ctx))
+	_, _, boundLine, _ := runtime.Caller(0)
+	bound.Info("recovered from standard context")
 	_, _, appLine, _ := runtime.Caller(0)
 	a.Log(ctx, slog.LevelInfo, "app")
 	_, _, appInfoLine, _ := runtime.Caller(0)
@@ -153,7 +156,7 @@ func TestForgeLoggingReportsCallSite(t *testing.T) {
 	toolkit.Raw().Info("raw")
 
 	decoder := json.NewDecoder(&out)
-	for _, line := range []int{contextLine + 1, appLine + 1, appInfoLine + 1, toolkitLine + 1, rawLine + 1} {
+	for _, line := range []int{contextLine + 1, boundLine + 1, appLine + 1, appInfoLine + 1, toolkitLine + 1, rawLine + 1} {
 		var entry struct{ Caller, Stack string }
 		if err := decoder.Decode(&entry); err != nil {
 			t.Fatal(err)

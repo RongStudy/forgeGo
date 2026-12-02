@@ -386,6 +386,51 @@ func TestBindFailureAndDuplicateRoutes(t *testing.T) {
 	}
 }
 
+func TestAppContextBindingPreservesGinHandlerLimit(t *testing.T) {
+	for _, withoutListener := range []bool{false, true} {
+		t.Run(fmt.Sprintf("without_listener=%t", withoutListener), func(t *testing.T) {
+			opts := []httpmodule.Option{httpmodule.WithRoutes(func(app *forge.App, router *native.Engine) error {
+				// Default middleware occupies three of Gin's 62 handler slots.
+				handlers := make([]native.HandlerFunc, 59)
+				for i := range handlers[:58] {
+					handlers[i] = func(*native.Context) {}
+				}
+				handlers[58] = func(c *native.Context) {
+					if forge.FromContext(c.Request.Context()).App() != app {
+						t.Error("missing App binding in native handler")
+					}
+					c.Status(http.StatusNoContent)
+				}
+				router.GET("/max-handlers", handlers...)
+				return nil
+			})}
+			if withoutListener {
+				opts = append(opts, httpmodule.WithoutListener())
+			}
+			server := httpmodule.New(opts...)
+			app := newApp(t, server, nil, nil)
+			if err := app.Start(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if withoutListener {
+				handler, err := httpmodule.HTTPHandler(app)
+				if err != nil {
+					t.Fatal(err)
+				}
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/max-handlers", nil))
+				if w.Code != http.StatusNoContent {
+					t.Fatalf("unexpected response %d", w.Code)
+				}
+				return
+			}
+			if status, _, _ := request(t, http.MethodGet, "http://"+server.Address()+"/max-handlers", nil); status != http.StatusNoContent {
+				t.Fatalf("unexpected response %d", status)
+			}
+		})
+	}
+}
+
 func TestPreflightAndStartupAgreeOnGinMode(t *testing.T) {
 	mismatch := native.ReleaseMode
 	if native.Mode() == mismatch {

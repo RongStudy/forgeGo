@@ -48,11 +48,12 @@ func WithDependencies(names ...string) Option {
 	return func(m *Module) { m.dependencies = append(m.dependencies, deps...) }
 }
 
-// WithoutListener serves only through the published Gin Engine. Use it for
-// in-process tests or when the caller owns the HTTP server and its lifecycle.
+// WithoutListener lets a caller serve the App's HTTPHandler in process or
+// through its own HTTP server and lifecycle.
 func WithoutListener() Option { return func(m *Module) { m.withoutListener = true } }
 
 // WithMiddleware replaces the default chain; nil restores the default.
+// The request Context is bound to the App before either chain runs.
 func WithMiddleware(chain MiddlewareFactory) Option { return func(m *Module) { m.middle = chain } }
 
 // WithShutdownHook adds a hook for hijacked connections in registration order.
@@ -186,7 +187,7 @@ func (m *Module) Init(ctx context.Context, a *forge.App) (result error) {
 		}
 	}
 	dur := func(s string) time.Duration { d, _ := time.ParseDuration(s); return d }
-	m.server = &http.Server{Addr: m.cfg.Addr, Handler: e.Handler(), ReadHeaderTimeout: dur(m.cfg.ReadHeaderTimeout), ReadTimeout: dur(m.cfg.ReadTimeout), WriteTimeout: dur(m.cfg.WriteTimeout), IdleTimeout: dur(m.cfg.IdleTimeout), MaxHeaderBytes: m.cfg.MaxHeaderBytes, BaseContext: func(net.Listener) context.Context { return ctx }}
+	m.server = &http.Server{Addr: m.cfg.Addr, Handler: bindRequestContext(a, e.Handler()), ReadHeaderTimeout: dur(m.cfg.ReadHeaderTimeout), ReadTimeout: dur(m.cfg.ReadTimeout), WriteTimeout: dur(m.cfg.WriteTimeout), IdleTimeout: dur(m.cfg.IdleTimeout), MaxHeaderBytes: m.cfg.MaxHeaderBytes, BaseContext: func(net.Listener) context.Context { return ctx }}
 	return a.Provide("gin", e)
 }
 
@@ -280,4 +281,20 @@ func (*Module) HealthRequired() bool { return true }
 
 // Get returns the native Gin Engine owned by the App. Register routes only
 // during WithRoutes; adding routes to a serving engine is not thread-safe.
+// Use HTTPHandler to bind the App to each request when serving it yourself.
 func Get(a *forge.App) (*native.Engine, error) { return forge.Get[*native.Engine](a, "gin") }
+
+// HTTPHandler returns the App's Gin handler with request Context binding.
+func HTTPHandler(a *forge.App) (http.Handler, error) {
+	engine, err := Get(a)
+	if err != nil {
+		return nil, err
+	}
+	return bindRequestContext(a, engine.Handler()), nil
+}
+
+func bindRequestContext(a *forge.App, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(a.Context(r.Context())))
+	})
+}
