@@ -109,7 +109,8 @@ go get github.com/RongStudy/forgeGo/forge@latest
 ```bash
 make fmt                           # 使用 goimports 格式化工作区中的 Go 源码
 make fmt-check                     # 显示 goimports 差异并检查退出状态
-make check                         # goimports、vet、prod/dev tests、race、build、依赖和符号审计
+make lint                          # golangci-lint 检查默认构建和 dev 构建
+make check                         # goimports、lint、vet、prod/dev tests、race、build、依赖和符号审计
 make check-min-go                  # PATH 上须为 Go 1.26.0，运行默认/dev vet、测试和构建
 make coverage                      # 关键包的语句覆盖率门槛，forge/dev 使用 dev tag
 make integration                   # 隔离 MySQL/Redis 容器、嵌入式 SQLite + 全量验证

@@ -15,7 +15,7 @@ trap 'exit 143' TERM
 git -c core.autocrlf=false -c core.eol=lf checkout-index --all --prefix="$snapshot/"
 
 cd "$snapshot"
-if ! sh "$root/scripts/format-go.sh" --diff; then
+if ! sh "$root/scripts/golangci.sh" fmt --diff; then
   printf 'Staged Go formatting check failed. Run make fmt and stage the intended formatting changes.\n' >&2
   exit 1
 fi

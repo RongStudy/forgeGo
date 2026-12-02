@@ -2,7 +2,7 @@ GO := go
 GO_VERSION := go1.26.11
 MIN_GO_VERSION := go1.26.0
 
-.PHONY: check-toolchain check-min-go install-hooks fmt fmt-check vet test race test-dev race-dev build build-dev audit-builds coverage integration check
+.PHONY: check-toolchain check-min-go install-hooks fmt fmt-check lint vet test race test-dev race-dev build build-dev audit-builds coverage integration check
 
 check-toolchain:
 	@$(GO) version
@@ -18,10 +18,14 @@ install-hooks:
 	git config --local core.hooksPath .githooks
 
 fmt:
-	sh scripts/format-go.sh
+	sh scripts/golangci.sh fmt
 
 fmt-check:
-	sh scripts/format-go.sh --diff
+	sh scripts/golangci.sh fmt --diff
+
+lint:
+	sh scripts/golangci.sh run --build-tags= ./...
+	sh scripts/golangci.sh run --build-tags=dev ./...
 
 vet:
 	$(GO) vet -tags= ./...
@@ -54,4 +58,4 @@ coverage:
 integration:
 	sh scripts/integration.sh
 
-check: check-toolchain fmt-check vet test race test-dev race-dev build build-dev audit-builds
+check: check-toolchain fmt-check lint vet test race test-dev race-dev build build-dev audit-builds

@@ -31,13 +31,13 @@ jobs:
         with:
           version: v2.15.0
           install-only: true
-      - name: Verify toolchain, formatting, tests, and production/development builds
+      - name: Verify toolchain, formatting, lint, tests, and production/development builds
         env:
           GOTOOLCHAIN: local
         run: |
           go mod verify
           go mod tidy -diff
-          make check-toolchain fmt-check vet test test-dev build build-dev audit-builds
+          make check-toolchain fmt-check lint vet test test-dev build build-dev audit-builds
           GOFLAGS=-tags=dev make audit-builds
   race:
     runs-on: ubuntu-latest

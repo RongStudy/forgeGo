@@ -158,6 +158,7 @@ Gin Module 使用 `http.Server` 管理服务生命周期，必须支持 ReadHead
 ### 5.1 Go 代码
 
 - 使用 `make fmt` 运行 `goimports`，并遵循 `go vet` 和 Effective Go。
+- 每次新增、修改或删除 Go 源码（包括测试）后，在仓库根执行 `make lint`。该命令使用 `.golangci.yml` 对默认和 `dev` 两种构建运行 `golangci-lint run`。修复诊断后重新执行，交付前以最后一次代码修改后的结果为准。
 - 公共 API 必须有 GoDoc 注释。
 - 错误使用 `%w` 包装，定义稳定 sentinel errors 或 typed errors。
 - context 作为第一个参数传入可能阻塞的 I/O 操作。
@@ -199,6 +200,7 @@ Gin Module 使用 `http.Server` 管理服务生命周期，必须支持 ReadHead
 ```bash
 go version
 make fmt-check
+make lint
 go vet ./...
 go test ./...
 go test -race ./...
@@ -217,6 +219,7 @@ go build -tags=dev ./...
 - 设计文档中的本阶段需求都已实现，或明确列入未完成清单。
 - 公共 API 有文档和示例。
 - 核心行为有测试。
+- 最后一次 Go 代码变更后运行的 `make lint` 已通过默认和 `dev` 两种构建。
 - Race Detector 无新增 data race。
 - 生产构建没有开发 watcher 实现。
 - 无 Forge CLI 或额外 Forge 可执行文件。

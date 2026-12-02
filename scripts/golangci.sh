@@ -15,4 +15,6 @@ if ! command -v "$formatter" >/dev/null 2>&1 || [ "$("$formatter" version --shor
   exit 1
 fi
 
-exec "$formatter" fmt --config .golangci.yml "$@"
+command=$1
+shift
+exec "$formatter" "$command" --config .golangci.yml "$@"

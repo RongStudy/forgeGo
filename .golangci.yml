@@ -1,5 +1,33 @@
 version: "2"
 
+run:
+  modules-download-mode: readonly
+  tests: true
+
+linters:
+  default: none
+  enable:
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+  settings:
+    staticcheck:
+      checks:
+        - "SA*"
+  exclusions:
+    rules:
+      # The dev build reads this field. The production stub shares the type.
+      - path: 'forge/dev/options\.go$'
+        linters:
+          - unused
+        text: 'field namedDirs is unused'
+      # Cloning a caller's Transport preserves its legacy Dial callback.
+      - path: 'toolkit/httpclient/transport\.go$'
+        linters:
+          - staticcheck
+        text: 'SA1019:.*Transport\)\.Dial has been deprecated'
+
 formatters:
   enable:
     - goimports

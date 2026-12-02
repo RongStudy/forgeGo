@@ -362,6 +362,12 @@ func (t *targets) run(ctx context.Context, w watchSubscriptions, events <-chan f
 			if ctx.Err() != nil {
 				return
 			}
+			// kqueue can miss the final replacement in a burst. Check it
+			// before reloading so a later tick does not reload it again.
+			if refresh() {
+				schedule()
+				continue
+			}
 			if err := reload(ctx); err != nil && ctx.Err() == nil {
 				opts.OnError(err)
 			}

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -87,4 +88,65 @@ func TestOverflowRepairsDirectorySubscriptionsBeforeReload(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("no reload for a write in the recovered directory")
 	}
+}
+
+func TestDebounceReconcilesMissedFinalReplacement(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.toml")
+	write := func(t *testing.T, value string) {
+		t.Helper()
+		if err := os.WriteFile(path+".tmp", []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".tmp", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, "initial")
+	target := &targets{files: map[string]bool{path: true}}
+	subscriptions := fakeSubscriptions{}
+	baseline, err := target.snapshot(subscriptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		events := make(chan fsnotify.Event)
+		reloaded := make(chan string, 4)
+		const debounce = 50 * time.Millisecond
+		go target.run(ctx, subscriptions, events, nil, WatchOptions{Debounce: debounce, OnError: func(err error) { t.Error(err) }}, func(context.Context) error {
+			value, err := os.ReadFile(path)
+			if err == nil {
+				reloaded <- string(value)
+			}
+			return err
+		}, false, baseline)
+
+		write(t, "first replacement")
+		events <- fsnotify.Event{Name: path, Op: fsnotify.Create}
+		synctest.Wait()
+		write(t, "final replacement") // Simulate a dropped native notification.
+		time.Sleep(debounce + time.Millisecond)
+		synctest.Wait()
+		select {
+		case value := <-reloaded:
+			t.Fatalf("reloaded before the final replacement settled: %q", value)
+		default:
+		}
+		select {
+		case value := <-reloaded:
+			if value != "final replacement" {
+				t.Fatalf("reloaded %q, want the final replacement", value)
+			}
+		case <-time.After(125 * time.Millisecond):
+			t.Fatal("debounce did not reload the final replacement")
+		}
+		time.Sleep(250 * time.Millisecond) // Include the subsequent reconciliation tick.
+		synctest.Wait()
+		select {
+		case value := <-reloaded:
+			t.Fatalf("unexpected second reload: %q", value)
+		default:
+		}
+	})
 }
