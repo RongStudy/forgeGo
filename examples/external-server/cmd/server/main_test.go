@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/RongStudy/forgeGo/forge"
@@ -29,6 +30,17 @@ func (testService) DependsOn() []string                    { return nil }
 func (testService) Init(context.Context, *forge.App) error { return nil }
 func (m testService) Start(ctx context.Context) error      { return m.start(ctx) }
 func (m testService) Stop(ctx context.Context) error       { return m.stop(ctx) }
+
+type notifyingTestService struct {
+	testService
+	started func(context.Context)
+}
+
+func (notifyingTestService) Name() string        { return "notifying_service" }
+func (notifyingTestService) DependsOn() []string { return []string{"test_service"} }
+func (m notifyingTestService) Started(ctx context.Context) {
+	m.started(ctx)
+}
 
 func newTestApp(t *testing.T, modules ...forge.Module) *forge.App {
 	t.Helper()
@@ -99,6 +111,131 @@ func TestServeCancelsStartupAndRollsBack(t *testing.T) {
 		}
 		t.Fatalf("startup did not close the listener: %v", err)
 	}
+}
+
+func TestServeStopsAppWhenCanceledDuringStartupNotification(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failure error
+	}{
+		{name: "cancellation only"},
+		{name: "critical service failure", failure: errors.New("critical service failure during startup notification")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testStartupNotificationCancellation(t, tc.failure)
+		})
+	}
+}
+
+func testStartupNotificationCancellation(t *testing.T, failure error) {
+	t.Helper()
+	stop, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	startup := make(chan context.Context, 1)
+	released := make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	defer release()
+
+	stopped := make(chan string, 2)
+	stopErr := errors.New("test module stop error")
+	stopModule := func(name string, result error) func(context.Context) error {
+		return func(ctx context.Context) error {
+			if err := ctx.Err(); err != nil {
+				t.Errorf("%s received a canceled Stop context: %v", name, err)
+			}
+			if _, ok := ctx.Deadline(); !ok {
+				t.Errorf("%s received a Stop context without a deadline", name)
+			}
+			stopped <- name
+			return result
+		}
+	}
+	start := func(context.Context) error { return nil }
+	app := newTestApp(t, testService{start: start, stop: stopModule("test_service", nil)}, notifyingTestService{
+		testService: testService{start: start, stop: stopModule("notifying_service", stopErr)},
+		started: func(ctx context.Context) {
+			startup <- ctx
+			<-released
+		},
+	})
+	listener := listenLocal(t)
+	result := make(chan error, 1)
+	go func() { result <- serve(stop, app, listener, func() {}) }()
+
+	// Started runs after all modules have started but before App.Start returns.
+	lifetime := receive(t, startup)
+	if state := app.State(); state != forge.StateRunning {
+		t.Fatalf("App state during startup notification = %s, want running", state)
+	}
+	if failure != nil {
+		app.Fail("test_service", failure)
+	}
+	cancel()
+	receive(t, lifetime.Done())
+	release()
+
+	err := receive(t, result)
+	if state := app.State(); state != forge.StateStopped {
+		t.Fatalf("App state after serve returned = %s, want stopped (serve error: %v)", state, err)
+	}
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, stopErr) {
+		t.Fatalf("serve returned %v, want both cancellation and the module stop error", err)
+	}
+	if failure != nil && !errors.Is(err, failure) {
+		t.Fatalf("serve returned %v, want the reported critical failure %v in the error chain", err, failure)
+	}
+	for _, want := range []string{"notifying_service", "test_service"} {
+		if got := receive(t, stopped); got != want {
+			t.Fatalf("stopped module %s, want %s", got, want)
+		}
+	}
+}
+
+func TestServeWaitsForAppShutdownBudget(t *testing.T) {
+	listener := listenLocal(t)
+	configDir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		stop, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		startup := make(chan context.Context)
+		release := make(chan struct{})
+		stopErr := errors.New("slow module stop error")
+		module := testService{
+			start: func(context.Context) error { return nil },
+			stop: func(ctx context.Context) error {
+				select {
+				case <-time.After(20 * time.Second):
+					return stopErr
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			},
+		}
+		notifier := notifyingTestService{
+			testService: testService{start: module.start, stop: func(context.Context) error { return nil }},
+			started:     func(ctx context.Context) { startup <- ctx; <-release },
+		}
+		app, err := forge.New(forge.WithConfigDir(configDir), forge.WithEnvironment(config.Test),
+			forge.WithModules(module, notifier), forge.WithOverrides(map[string]any{"app": map[string]any{"shutdown_timeout": "30s"}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := make(chan error, 1)
+		go func() { result <- serve(stop, app, listener, func() {}) }()
+		lifetime := <-startup
+		cancel()
+		<-lifetime.Done()
+		close(release)
+
+		if err := <-result; !errors.Is(err, context.Canceled) || !errors.Is(err, stopErr) || errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("serve returned %v, want cancellation and the slow module's stop error", err)
+		}
+		if state := app.State(); state != forge.StateStopped {
+			t.Errorf("App state after serve returned = %s, want stopped", state)
+		}
+		// Let the cleanup goroutine finish even if serve returned too early.
+		<-app.Done()
+	})
 }
 
 func TestServeDrainsBeforeStoppingApp(t *testing.T) {

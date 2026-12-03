@@ -69,17 +69,21 @@ func serve(stop context.Context, app *forge.App, listener net.Listener, closeUpg
 	if startErr != nil {
 		return startErr
 	}
-	shutdownApp := func() error {
-		ctx, cancel := context.WithTimeout(lifetime, 15*time.Second)
-		defer cancel()
-		return app.Shutdown(ctx)
-	}
+	// Wait for cleanup under Forge's configured app.shutdown_timeout, even if
+	// the startup callback canceled the service lifetime.
+	shutdownCtx := context.WithoutCancel(lifetime)
 	if err := stop.Err(); err != nil {
-		return errors.Join(err, shutdownApp())
+		appErr := app.Shutdown(shutdownCtx)
+		// Wait returns any recorded failure without blocking on the canceled stop context.
+		serviceErr := app.Wait(stop)
+		if serviceErr == err {
+			serviceErr = nil
+		}
+		return errors.Join(err, serviceErr, appErr)
 	}
 	handler, err := ginmodule.HTTPHandler(app)
 	if err != nil {
-		return errors.Join(err, shutdownApp())
+		return errors.Join(err, app.Shutdown(shutdownCtx))
 	}
 
 	var admission sync.Mutex
@@ -124,7 +128,7 @@ func serve(stop context.Context, app *forge.App, listener net.Listener, closeUpg
 		// main exits on this error with the App's dependencies still open.
 		return errors.Join(serveErr, drainErr)
 	}
-	appErr := shutdownApp()
+	appErr := app.Shutdown(shutdownCtx)
 	// An App service can report its first failure during the HTTP drain.
 	select {
 	case <-app.Done():
