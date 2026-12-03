@@ -222,7 +222,9 @@ github.com/RongStudy/forgeGo/forge/dev
 - `test`：自动化测试和集成测试环境。
 - `production`：生产环境。
 
-环境由 `FORGE_ENV` 指定；未设置时可使用明确的默认值 `development`，但仅限 `dev` 构建。生产构建未指定环境时应拒绝启动，避免误把开发配置带入生产。
+Forge 按传入顺序应用环境选项，默认读取 `FORGE_ENV`。`WithEnvironment` 显式指定环境；后传的 `WithEnvironmentFromEnv` 会清除先前的显式选择，改为读取指定的环境变量。若希望显式选择生效，将 `WithEnvironment` 放在 `WithEnvironmentFromEnv` 之后。
+
+仅 `dev` 构建允许 `development`，并在读取的环境变量未设置时默认选择它。无 `dev` 标签的构建只接受明确选择的 `test` 或 `production`，在读取配置文件前拒绝 `development`。
 
 环境变量只用于选择环境、覆盖敏感值和少量部署参数，不应让整个业务配置变成难以维护的环境变量集合。
 

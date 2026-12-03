@@ -1,8 +1,8 @@
 # Forge Toolkit 通用工具函数调研与建设建议
 
 - 调研日期：2026-11-26。
-- 状态：Phase 0、Phase 1 调研交付，**待人工评审；以下签名和行为均非正式 API**。
-- 依据：[任务与审批门禁](../COMMON_TOOL_FUNC.md)、[项目约束](../../AGENT.md)。本阶段不写 Go 实现、测试或 benchmark，不改依赖和正式索引。
+- 状态：Phase 0–1 历史调研记录。候选签名和行为供比较；已批准和实现的范围见 [Collection API 设计](utility-functions-api-design.md)。
+- 依据：[项目约束](../../AGENTS.md)。调研阶段无 Go 实现、测试或 benchmark。
 
 ## 1. 目标与结论
 

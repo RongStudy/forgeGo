@@ -3,6 +3,7 @@
 | 现象 | 排查 |
 |---|---|
 | 环境未指定 / 环境不合法 | 设置 `FORGE_ENV=production` 等合法值；不要让空变量覆盖显式值。 |
+| `development configuration requires a build with -tags=dev` | 本地开发用 `-tags=dev` 重新构建；测试或生产显式选择 `test` 或 `production`。 |
 | 文件/字段未知 | 文件名与 Section 一致，例如 `database.toml` 的 `[database]`，检查错误的来源和键路径。 |
 | 模块未注册/禁用 | 同时检查 import、`WithModules` 和 `enabled`；未注册模块不能配置连接细节。 |
 | `server.mode` 不匹配 | 启动前用 `GIN_MODE=release` 或 `gin.SetMode`；单个进程不可用不同模式运行多个 App。 |

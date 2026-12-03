@@ -70,6 +70,9 @@ func assembleConfig(ctx context.Context, o *options, ordered []*entry) (*config.
 			load.Environment = config.Development
 		}
 	}
+	if !developmentBuild && load.Environment == config.Development {
+		return nil, nil, AppConfig{}, nil, fmt.Errorf("development configuration requires a build with -tags=dev: %w", ErrDevelopmentFeatureUnavailable)
+	}
 	load.Defaults = map[string]any{"app": map[string]any{
 		"name": "forge-app", "shutdown_timeout": "15s", "health_timeout": "2s", "health_total_timeout": defaultHealthTotalTimeout,
 	}}

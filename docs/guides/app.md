@@ -44,7 +44,7 @@ func main() {
 ## 配置入口
 
 - `WithConfigDir` 默认 `configs`，指向含 `base` 和环境子目录的**根目录**。普通配置文件按领域命名，例如 `base/server.toml` 存放 `[server]`。
-- `WithEnvironment(config.Production)` 显式选环境。也可用 `WithEnvironmentFromEnv` 更改环境变量名，默认读 `FORGE_ENV`。支持 `development`、`test`、`production`。仅 `dev` 构建在变量未设置时默认 `development`，空变量视为错误。
+- 环境选项按传入顺序应用。默认读取 `FORGE_ENV`；`WithEnvironment(config.Production)` 显式选环境，`WithEnvironmentFromEnv("APP_ENV")` 则清除先前的显式选择，改读 `APP_ENV`。两者一起使用时，把 `WithEnvironment` 放在后面可固定环境。`test` 和 `production` 在两种构建中均可用；`development` 仅限 `dev` 构建，且该构建在读取的变量未设置时默认选择它。读取到空变量值时报错。
 - `WithOverrides` 接收嵌套 map。`WithBindings` 绑定指定环境变量到完整键路径。优先级是模块默认值 → `base` → 当前环境 → 已绑定环境变量 → 程序覆盖。
 - `WithSchemas` 注册业务配置结构体，例如 `map[string]any{"billing": BillingConfig{}}` 对应 `billing.toml` 的 `[billing]`。`WithValidators` 添加跨段校验，`WithSensitiveKeys` 声明额外敏感字段，`WithDynamicSections` 选择可在开发时更新的业务段。[Schema 与快照](../../toolkit/config/README.md)
 - `WithFallbackLogger` 指定当前 App 的 `*slog.Logger`。未提供时，Forge 在日志模块不可用期间使用 JSON/stderr。

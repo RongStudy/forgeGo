@@ -97,7 +97,7 @@ go get github.com/RongStudy/forgeGo/forge@latest
 
 - 配置按领域拆成 TOML：默认值 → `configs/base/` → 当前环境 → 显式环境变量 → 程序化覆盖。
 - 示例 TOML 纳入版本管理，只写无密默认值；真实 DSN、密码等通过显式环境变量注入，不提交到 Git。
-- `FORGE_ENV` 选择 development/test/production；默认生产构建必须明确指定，绝不回退到 development。
+- `FORGE_ENV` 选择配置环境；无 `dev` 标签的 Forge 构建必须明确选择 `test` 或 `production`，并拒绝 `development`。
 - 模块须按需 import、显式注册、运行时启用。仅启用的模块分配资源；启用未注册功能会报错。
 - `go build ./cmd/server` 是生产路径；`go run -tags=dev ./cmd/server` 是开发构建路径。
 - dev watcher 支持文件、目录、递归、原子替换及防抖。动态字段才进入事务；失败保留旧配置。

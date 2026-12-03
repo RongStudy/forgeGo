@@ -2,7 +2,7 @@
 
 ## 初始检查（2026-11-26）
 
-- 已完整读取根目录 `AGENT.md` 与 `docs/DESIGN.md`、`TOOLKIT_DESIGN.md`、`FORGE_DESIGN.md`、`README.md`。
+- 已完整读取根目录 `../AGENTS.md` 与 `docs/DESIGN.md`、`TOOLKIT_DESIGN.md`、`FORGE_DESIGN.md`、`README.md`。
 - 初始仓库仅有上述设计文档及 `.DS_Store`，没有 Go Module、业务代码、README、许可证或 CI。
 - 实际工具链：`go version go1.26.11 darwin/arm64`，符合指定基线。
 - 当前目录不是 Git 仓库；不擅自初始化 Git、创建远端或提交用户文件。
@@ -11,11 +11,11 @@
 
 ## 设计差异与最小决策
 
-1. 总体设计要求确定真实 Module Path，但目前无 Git 远端；按 `AGENT.md` 使用
+1. 总体设计要求确定真实 Module Path，但目前无 Git 远端；按 `../AGENTS.md` 使用
    `example.com/forgekit` 占位，并明确发布前必须替换，不猜测账号。
-2. `docs/README.md` 原索引把根目录 `AGENT.md` 和尚不存在的示例列为当前目录文件；
+2. `docs/README.md` 原索引把根目录 `../AGENTS.md` 和尚不存在的示例列为当前目录文件；
    修正实际链接，示例明确标注为待实施。
-3. 总体设计的实施顺序和 `AGENT.md` 对 Database/Redis 与 Forge Core 的先后不同；
+3. 总体设计的实施顺序和 `../AGENTS.md` 对 Database/Redis 与 Forge Core 的先后不同；
    按项目实施约束，先完成 Toolkit 四组件，再实施 Core。
 4. 总体设计中 Go 基线重复但内容一致；保留原有基线要求，不做无关重写。
 5. 尚未实现的模块不创建空 Adapter，不以文档骨架声称运行时可用。
@@ -33,7 +33,7 @@
 
 ## 验证记录
 
-每个完成阶段都执行 `AGENT.md` 第 6 节全部命令；只记录实际执行结果。
+每个完成阶段都执行 `../AGENTS.md` 第 6 节全部命令；只记录实际执行结果。
 CI 配置已加入不代表远端 CI 已运行。以下结果均来自本机实际执行。
 
 ### Phase 0
@@ -133,7 +133,7 @@ Config 含 **19 个 Test 函数**（其中含表驱动子测试）与 **1 个可
 - `make integration`：使用隔离 MySQL、Redis 容器验证 Toolkit 和有依赖的应用组合。
 - `go test -run Example -v ./toolkit/config`：可执行配置加载示例。
 - [Toolkit HTTP Client 使用说明](../toolkit/httpclient/README.md)与 [Forge HTTP 接入、实现和验证记录](toolkit/httpclient-implementation.md)：独立 Client、命名服务 TOML、重试/流式和可选韧性。不把五种既有业务示例的结果当作出站 HTTP 验证。
-- [全仓审查与复审规范](FULL_REPO_REVIEW_PROMPT.md)：当前功能的审查矩阵、历史整改回归和本地/平台/分发验证边界。
+- [AI 审查与整改提示](prompt/README.md)：当前功能的审查矩阵、历史整改回归和本地/平台/分发验证边界。
 - `cd examples/web-only && make run`：运行生产业务示例；`make dev` 运行开发示例。
 
 ## 已知边界与发布前事项

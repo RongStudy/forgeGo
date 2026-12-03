@@ -22,7 +22,7 @@
 `router_test.go` 也调用 `appOptions`，使用模板的 `configs` 和 `test` 环境，并传入 `WithoutListener()`。测试启动 App 后直接通过 `http.Handler` 发请求，覆盖真实路由和中间件。 [模板 HTTP 测试](../examples/web-only/cmd/server/router_test.go)
 
 使用 `forge.WithEnvironment(config.Test)` 可在测试中显式固定环境。未指定时读取 `FORGE_ENV`。
-仅 dev 构建在变量没有设置时默认 development。production 不默认读取任何开发文件。
+仅 `dev` 构建允许 `development`，且环境变量未设置时默认选择它。无 `dev` 标签的构建必须选 `test` 或 `production`；启动和配置预检都会拒绝 `development`。
 
 ## 配置示例和原生对象
 

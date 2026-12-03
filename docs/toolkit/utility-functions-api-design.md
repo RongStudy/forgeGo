@@ -2,7 +2,7 @@
 
 - 日期：2026-11-26。
 - 状态：**经用户确认进入实施，以下八个 API 已实现。** [使用说明](../../toolkit/collection/README.md) · [验收记录](utility-functions-implementation.md)
-- 依据：[Phase 0–1 调研报告](utility-functions-research.md)、[任务与审批门禁](../COMMON_TOOL_FUNC.md)、[项目实施约束](../../AGENT.md)。
+- 依据：[Phase 0–1 调研报告](utility-functions-research.md)、[项目实施约束](../../AGENTS.md)。
 - 模块：`github.com/RongStudy/forgeGo`；最低 Go `1.26.0`，开发与验证工具链 `go1.26.11`。
 
 ## 1. 范围与包结构

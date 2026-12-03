@@ -9,9 +9,10 @@
 | `DESIGN.md` | 总体架构、环境、配置加载、开发热加载、日志语义、生命周期和验收标准 |
 | `TOOLKIT_DESIGN.md` | Config、Logger、Database、Redis 等独立基础组件规范 |
 | `FORGE_DESIGN.md` | Forge App、Module、依赖管理、Gin 集成、开发期配置 watcher 规范 |
-| [`../AGENT.md`](../AGENT.md) | AI Agent 的实施约束、阶段计划、编码规范和 Definition of Done |
+| [`../AGENTS.md`](../AGENTS.md) | AI Agent 的实施约束、阶段计划、编码规范和 Definition of Done |
 | [`IMPLEMENTATION.md`](IMPLEMENTATION.md) | 当前实施清单、设计差异与实际验收结果 |
-| [`FULL_REPO_REVIEW_PROMPT.md`](FULL_REPO_REVIEW_PROMPT.md) | 当前全仓审查与复审规范，含 HTTP Client 专项、跨包调用链和发布验收 |
+| [`prompt/`](prompt/README.md) | AI 增量审查、全仓审查、整改与复审入口 |
+| [历史全仓审查报告](reviews/2026-12-02-forgego.md) | 指定提交的审查记录，供追溯和回归验证 |
 | [`DEPENDENCIES.md`](DEPENDENCIES.md) | 已锁定依赖的 Go 基线、许可证和检查边界 |
 | [`../toolkit/config/README.md`](../toolkit/config/README.md) | 已实现的 Config 组件用法、严格校验和重载事务 |
 | [`../toolkit/collection/README.md`](../toolkit/collection/README.md) | 泛型切片转换、过滤、分组、索引与稳定去重 |
@@ -19,6 +20,7 @@
 | [`toolkit/utility-functions-api-design.md`](toolkit/utility-functions-api-design.md) | Collection 首批 8 个 API 的签名和边界契约 |
 | [`toolkit/utility-functions-implementation.md`](toolkit/utility-functions-implementation.md) | Collection 实施、验收与 Benchmark 结果 |
 | [`../toolkit/httpclient/README.md`](../toolkit/httpclient/README.md) | 独立出站 HTTP Client、原生访问边界、重试和流式用法 |
+| [`toolkit/httpclient-research.md`](toolkit/httpclient-research.md) | HTTP Client 的底层选型、候选库对比和实施路线 |
 | [`toolkit/httpclient-api-design.md`](toolkit/httpclient-api-design.md) | HTTP Client、命名服务 TOML、Forge 装配和关闭契约 |
 | [`toolkit/httpclient-implementation.md`](toolkit/httpclient-implementation.md) | HTTP Client 实施、Forge 多文件配置、可选适配和实际验证范围 |
 | [`QUICKSTART.md`](QUICKSTART.md) | Forge App、路由、模块原生对象和开发 watcher |
@@ -29,7 +31,7 @@
 
 ## 维护者阅读顺序
 
-1. [`../AGENT.md`](../AGENT.md)
+1. [`../AGENTS.md`](../AGENTS.md)
 2. `DESIGN.md`
 3. `TOOLKIT_DESIGN.md`
 4. `FORGE_DESIGN.md`

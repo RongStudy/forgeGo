@@ -335,7 +335,7 @@ if err := app.Config().Decode("database", &cfg); err != nil {
 
 ### 6.4 配置校验
 
-- 配置加载和环境解析发生在 Module Init 之前。
+- 配置加载和环境解析发生在 Module Init 之前。无 `dev` 标签的构建拒绝 `development`，包括通过选项或环境变量显式选择时；配置预检使用相同的规则。
 - 启用模块必须有足够配置。
 - 未知字段严格报错。
 - Config Snapshot 发布后按不可变对象处理。

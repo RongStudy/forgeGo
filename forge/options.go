@@ -23,6 +23,7 @@ type Option func(*options)
 func WithConfigDir(path string) Option { return func(o *options) { o.load.BaseDir = path } }
 
 // WithEnvironment selects an explicit environment instead of any environment variable.
+// The development environment requires a build with the dev tag.
 func WithEnvironment(e config.Environment) Option { return func(o *options) { o.load.Environment = e } }
 
 // WithEnvironmentFromEnv selects the environment variable name (default FORGE_ENV).
