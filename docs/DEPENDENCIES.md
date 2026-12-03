@@ -50,3 +50,7 @@ Air 1.67.4 (GPL-3.0) 和 CompileDaemon 1.4.0 (MIT) 只由样例的 `go run modul
 ## 数据库解耦：SQLite 示例和测试
 
 `github.com/ncruces/go-sqlite3` 和 `github.com/ncruces/go-sqlite3/gormlite` 锁定 `v0.24.0`（均为 Go 1.23.0、MIT，`gormlite` 与项目现有 GORM `v1.25.12` 匹配）。示例通过 WASM 和 wazero 在不使用 CGO 的情况下运行真实 SQLite；这两个包及其传递依赖只进入 SQLite 示例和对应测试，不进入 Forge Core 或通用数据库包的生产依赖图。
+
+## Prometheus 入站指标
+
+`github.com/prometheus/client_golang` 锁定 `v1.25.0`，声明 Go `1.26.0`，许可证为 Apache-2.0。Prometheus 包随 `forge/modules/gin/ginprometheus` 按需导入，基础 Gin 模块的构建审计会检查这一依赖边界。`web-only` 示例导入该包，并通过 `-prometheus` 启用指标。

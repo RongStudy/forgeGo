@@ -51,9 +51,12 @@ name = "forge-hello"
 config_watch = false
 EOF
 
+go test ./...
 go build -tags= -o server ./cmd/server
 GIN_MODE=release FORGE_ENV=production ./server -check-config
 ```
+
+模板的 `cmd/server/bootstrap.go` 集中装配模块和路由，供启动、配置预检和 HTTP 测试复用。测试使用 `test` 环境，通过 `httptest` 直接发请求，无需监听端口。
 
 在刚创建的业务目录启动服务。
 
@@ -114,7 +117,7 @@ make check                         # goimports、lint、vet、prod/dev tests、r
 make check-min-go                  # PATH 上须为 Go 1.26.0，运行默认/dev vet、测试和构建
 make coverage                      # 关键包的语句覆盖率门槛，forge/dev 使用 dev tag
 make integration                   # 隔离 MySQL/Redis 容器、嵌入式 SQLite + 全量验证
-sh scripts/smoke.sh                 # 独立业务模块、配置预检、HTTP、健康检查和实际 SIGTERM
+sh scripts/smoke.sh                 # 独立业务模块的测试、配置预检、HTTP、健康检查和实际 SIGTERM
 sh scripts/smoke-docker.sh          # 构建、运行和关闭生产容器
 ```
 

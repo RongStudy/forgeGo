@@ -48,7 +48,7 @@ with subprocess.Popen(["./server"], cwd=app_dir, env=env, stdout=subprocess.PIPE
             assert response.read() == b"hello"
         proc.terminate()
         assert proc.wait(timeout=20) == 0, "SIGTERM was not graceful"
-        print("PASS: README quickstart, configuration preflight, custom route, health, and SIGTERM")
+        print("PASS: README quickstart, copied app tests, configuration preflight, custom route, health, and SIGTERM")
     finally:
         if proc.poll() is None:
             proc.kill()

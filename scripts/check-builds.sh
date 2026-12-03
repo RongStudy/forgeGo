@@ -29,6 +29,11 @@ if grep -Eq '(^github\.com/fsnotify/|^gorm\.io/|^github\.com/go-sql-driver/mysql
   exit 1
 fi
 grep -qx 'github.com/fsnotify/fsnotify' "$temp/dev-deps"
+gin_deps=$(go list -tags= -deps ./forge/modules/gin)
+if printf '%s\n' "$gin_deps" | grep -Eq '^github\.com/prometheus/'; then
+  echo 'Unexpected Prometheus dependency in the base Gin module' >&2
+  exit 1
+fi
 go build -tags= -o "$temp/production" "$target"
 go build -tags=dev -o "$temp/development" "$target"
 go tool nm "$temp/production" > "$temp/prod-nm"
@@ -58,4 +63,4 @@ if printf '%s\n' "$sqlite_info" | grep -Eq '[[:space:]]dep[[:space:]]+(github\.c
   echo 'SQLite example binary unexpectedly linked MySQL' >&2
   exit 1
 fi
-echo 'PASS: web-only and generic DB packages exclude database drivers; the SQLite binary excludes MySQL; watcher isolation verified'
+echo 'PASS: database driver, Prometheus, and dev watcher isolation verified'

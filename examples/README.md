@@ -22,7 +22,7 @@ SQLite 只在该示例里显式导入，通过嵌入式引擎使用内存数据�
 
 ## 路由和 Controller
 
-Web 模板的 `cmd/server/main.go` 负责启动和模块装配。`router.go` 集中维护 HTTP 方法、路径和 Controller 绑定。`controller.go` 负责读取参数、调用依赖和写响应。通过 `ginmodule.Handler`，Controller 直接接收 `forge.Context` 和原生 Gin Context。Web + MySQL、Web + Redis 和全量示例共用 `examples/internal/web` 中的首页路由和 Controller。[Web 模板](web-only/cmd/server) · [公共 Web 路由](internal/web)
+Web 模板的 `cmd/server/bootstrap.go` 装配 Logger、Gin 和业务路由，供启动、配置预检和功能测试共用。`main.go` 处理启动与预检入口，`router.go` 集中维护 HTTP 方法、路径和 Controller 绑定，`controller.go` 负责读取参数、调用依赖和写响应。通过 `ginmodule.Handler`，Controller 直接接收 `forge.Context` 和原生 Gin Context。Web + MySQL、Web + Redis 和全量示例共用 `examples/internal/web` 中的首页路由和 Controller。[Web 模板](web-only/cmd/server) · [公共 Web 路由](internal/web)
 
 Web + SQLite 保留默认 GORM 池，并用 `database_reports.toml` 配置独立的 `reports` 纯 SQL 连接。`GET /api/v1/database/totals` 在同一个带超时的 Context 下查询两个池，返回 `{"primary":2,"reports":3,"total":5}`。`GET /health/ready` 显示两个池的状态与耗时。[SQLite 路由](web-sqlite/cmd/server/router.go) · [SQLite Controller](web-sqlite/cmd/server/controller.go)
 
@@ -38,7 +38,7 @@ FORGE_ENV=production go run ./examples/web-sqlite/cmd/server \
   -config examples/web-sqlite/configs -check-config -config-key database_reports.dsn
 ```
 
-测试通过 `gintest.Start` 复用 Web 模板的路由，也通过 `WithoutListener` 复用 SQLite 的完整装配。
+Web 模板与 SQLite 的功能测试都复用各自的模块装配，传入 `WithoutListener()` 后在进程内发送 HTTP 请求。
 
 ```sh
 go test ./examples/web-only/cmd/server ./examples/web-sqlite/cmd/server ./examples/internal/demo

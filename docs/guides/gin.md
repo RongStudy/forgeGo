@@ -94,6 +94,25 @@ credentials = true
 - 默认中间件顺序是 Request ID → Access Log → Recovery → 启用时的 CORS。Access Log 记录路由模板、状态、耗时和客户端 IP。Recovery 记录堆栈，客户端收到通用 `500`。
 - `WithMiddleware` 传入工厂替换整条默认链。需要保留默认行为时用 `ginmodule.DefaultMiddleware(app, cfg)` 构造基础链。Gin 的尾斜杠自动重定向已禁用，路径变化通过显式路由处理。
 
+## Prometheus HTTP 指标
+
+`ginprometheus.New()` 为每个 App 创建独立的 Registry。从装配入口将 `metrics.Middleware("/metrics")` 放在默认中间件链前面，再用 `WithRoutes` 注册 `router.GET("/metrics", gin.WrapH(metrics.Handler()))`。中间件会记录 Recovery 处理后的状态码，并排除指定的抓取路由。 [web-only 装配示例](../../examples/web-only/cmd/server/bootstrap.go)
+
+`web-only` 默认关闭指标，启动时传入 `-prometheus` 即可开启。Prometheus 抓取该应用的 `/metrics`，例如在宿主机启动应用后访问 `127.0.0.1:8080/metrics`。
+
+```sh
+GIN_MODE=release FORGE_ENV=production FORGE_CONFIG_DIR=examples/web-only/configs \
+  go run ./examples/web-only/cmd/server -prometheus
+```
+
+| 指标 | 类型 | 标签 |
+|---|---|---|
+| `forge_http_requests_total` | Counter | `method`、`route`、`status` |
+| `forge_http_request_duration_seconds` | Histogram | `method`、`route`、`status` |
+| `forge_http_inflight_requests` | Gauge | 无 |
+
+`route` 使用 Gin 路由模板，未匹配请求归为 `(unmatched)`。非标准 HTTP 方法归为 `OTHER`。
+
 ## 健康探针和关停
 
 `/health/live` 返回进程是否处于可服务的生命周期区间。`/health/ready` 汇总启用模块的探针，未就绪返回 HTTP `503`。组件报告包含 `name`、`ready`、`required`、`duration_ms` 和 `status`。状态有 `ok`、`failed`、`timeout`、`canceled`、`skipped`。总预算耗尽时，后续探针标记为 `skipped`，必需模块结果决定聚合就绪状态。

@@ -6,12 +6,11 @@
 
 ## 应用装配
 
-模板中的 `main.go` 负责装配和启动，`router.go` 注册路由，`controller.go` 处理接口请求。保留两个 `watch_*.go` 构建文件。模板导入根模块的 `forge`、`forge/modules/gin` 与 `forge/modules/logger`。 [模板源码](../examples/web-only/cmd/server)
+模板中的 `bootstrap.go` 装配模块，`main.go` 负责启动和配置预检，`router.go` 注册路由，`controller.go` 处理接口请求。保留两个 `watch_*.go` 构建文件。模板导入根模块的 `forge`、`forge/modules/gin` 与 `forge/modules/logger`。 [模板源码](../examples/web-only/cmd/server)
 业务项目不需要导入数据库和 Redis 适配器，除非它确实使用它们。
 
-1. 在 main 创建 `ginmodule.New(ginmodule.WithRoutes(register))`，回调接收 `*forge.App` 与 `*gin.Engine`。
-2. `forge.NewContext(ctx, forge.WithConfigDir("configs"), forge.WithModules(logmodule.New(), server))`
-   加载并校验配置，**不创建连接、不绑定 listener**。
+1. 在 `appOptions` 中创建新的 Logger 和 Gin 模块，通过 `WithRoutes(registerRoutes)` 装配业务路由。回调接收 `*forge.App` 与 `*gin.Engine`。
+2. `forge.Preflight(ctx, keys, opts...)` 与 `forge.NewContext(ctx, opts...)` 使用同一个工厂提供的选项。两者都加载并校验配置，且**不创建连接、不绑定 listener**。
 3. `app.RunContext(ctx)` 执行 Init → Start 并等待 SIGINT/SIGTERM、取消或关键服务失败。
    Init/Start 失败会逆序回滚；正常退出先停止 watcher/HTTP，再关闭连接和日志。
 4. 在业务 main 检查返回错误并决定退出码，不在库回调里调用 `os.Exit`。
@@ -20,7 +19,9 @@
 `RunContext` 收到取消、退出信号或关键服务失败后也会清理资源并关闭 `app.Done()`，
 但调用本身要等当前启动通知返回。
 
-使用 `forge.WithEnvironment(config.Test)` 可在测试中显式固定环境；未指定时读取 `FORGE_ENV`。
+`router_test.go` 也调用 `appOptions`，使用模板的 `configs` 和 `test` 环境，并传入 `WithoutListener()`。测试启动 App 后直接通过 `http.Handler` 发请求，覆盖真实路由和中间件。 [模板 HTTP 测试](../examples/web-only/cmd/server/router_test.go)
+
+使用 `forge.WithEnvironment(config.Test)` 可在测试中显式固定环境。未指定时读取 `FORGE_ENV`。
 仅 dev 构建在变量没有设置时默认 development。production 不默认读取任何开发文件。
 
 ## 配置示例和原生对象
