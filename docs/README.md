@@ -23,7 +23,7 @@
 | [`toolkit/httpclient-implementation.md`](toolkit/httpclient-implementation.md) | HTTP Client 实施、Forge 多文件配置、可选适配和实际验证范围 |
 | [`QUICKSTART.md`](QUICKSTART.md) | Forge App、路由、模块原生对象和开发 watcher |
 | [`OPERATIONS.md`](OPERATIONS.md) | 排障、双工具链验证、稳定和实验接口的兼容范围 |
-| [`../examples/README.md`](../examples/README.md) | 六种示例、Air 开发和生产 Docker |
+| [`../examples/README.md`](../examples/README.md) | 业务示例、外部 HTTP Server 关停、Air 开发和生产 Docker |
 
 可复制的 Web 业务模板、`.air.toml` 和业务 Makefile 位于 [`../examples/web-only/`](../examples/web-only/)。
 

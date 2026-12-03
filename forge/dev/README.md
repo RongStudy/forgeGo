@@ -1,7 +1,8 @@
 # Development watcher
 
-`forge/dev` and `app.config_watch` are experimental. See the
-[compatibility policy](../../docs/OPERATIONS.md#版本和兼容性) for release guarantees.
+`forge/dev`, `app.config_watch`, `App.RegisterConfigWatcher`, `App.ReloadConfig`,
+and `forge.ConfigWatchStarter` are experimental.
+[Compatibility policy](../../docs/OPERATIONS.md#版本和兼容性)
 
 In a `//go:build dev` file, import `forge/dev` and call
 `dev.Enable(app, dev.WatchOptions{...})` after New and before Start. The app

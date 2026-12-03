@@ -18,6 +18,7 @@ import (
 
 // RegisterConfigWatcher attaches exactly one watcher before Start. Prefer
 // dev.Enable, which supplies a cancellable fsnotify implementation.
+// This development API is experimental.
 func (a *App) RegisterConfigWatcher(start ConfigWatchStarter) error {
 	if a.Config().Environment() != config.Development || start == nil {
 		return ErrDevelopmentFeatureUnavailable
@@ -38,6 +39,7 @@ func (a *App) RegisterConfigWatcher(start ConfigWatchStarter) error {
 // ReloadConfig reloads the complete configuration from disk and applies only
 // explicitly supported dynamic changes. It is development-only, synchronous,
 // and serialized with startup and shutdown. Failed reloads keep the old state.
+// This development API is experimental.
 func (a *App) ReloadConfig(ctx context.Context) error {
 	if a.Config().Environment() != config.Development {
 		return ErrDevelopmentFeatureUnavailable

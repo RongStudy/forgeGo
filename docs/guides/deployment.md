@@ -54,4 +54,6 @@ curl -fsS http://127.0.0.1:8080/health/ready
 
 GitHub Actions 并行调度最低版本验证、Linux 常规检查、race、覆盖率与模糊测试、示例冒烟、服务集成、Docker 冒烟，以及 macOS 和 Windows 构建与测试。同一个 Job 内的命令按顺序执行。 [CI 工作流](../../.github/workflows/ci.yml)
 
+Windows 平台任务的专项步骤单独记录 Logger 的句柄关闭、轮转和 gzip、文件身份与活跃 writer 保护，开发 watcher 的原子替换与关闭，以及 HTTP 文件下载和 SSE 生命周期。下载的原子覆盖目前在 Windows 返回 `ErrAtomicPublishUnsupported`，专项测试检查原文件和临时文件状态。发布记录中分别注明 Windows 原生任务与交叉编译结果，并检查专项日志里的跳过用例。
+
 [运行与依赖升级](../OPERATIONS.md) · [现有验证记录](../IMPLEMENTATION.md)

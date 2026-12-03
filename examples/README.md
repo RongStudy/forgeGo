@@ -8,6 +8,7 @@
 |---|---|
 | minimal（只注册 Logger） | `FORGE_ENV=production go run ./examples/minimal/cmd/server -config examples/configs` |
 | web-only | `cd examples/web-only` 后 `make run` |
+| external-server | `GIN_MODE=release FORGE_ENV=production go run ./examples/external-server/cmd/server -config examples/web-only/configs` |
 | web+MySQL | 设置 `FORGE_DATABASE_DSN` 后 `FORGE_ENV=production go run ./examples/web-mysql/cmd/server -config examples/web-mysql/configs` |
 | web+SQLite | `FORGE_ENV=production go run ./examples/web-sqlite/cmd/server -config examples/web-sqlite/configs` |
 | web+Redis | 设置 `FORGE_REDIS_ADDR` 后 `FORGE_ENV=production go run ./examples/web-redis/cmd/server -config examples/web-redis/configs` |
@@ -16,6 +17,8 @@
 样例 Web 默认 `127.0.0.1:8080`；可通过 `FORGE_SERVER_ADDR` 改变。临时测试服务用
 `make integration` 自动创建，不向生产环境连接。各样例不运行 migration。
 SQLite 只在该示例里显式导入，通过嵌入式引擎使用内存数据库，无需服务容器或 CGO；其二进制不链接 MySQL。
+
+自行托管 HTTP Server 时，`external-server` 示例展示如何在关闭 Forge App 前排空普通请求并等候升级连接退出。[外部 Server 关停说明](../docs/guides/gin.md#外部-http-server)
 
 ## 路由和 Controller
 

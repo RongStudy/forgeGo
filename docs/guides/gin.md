@@ -108,6 +108,17 @@ Gin 可选依赖 Logger、默认 Database、Redis 和出站 HTTP。额外的硬�
 2. 由外部 Server 的所有者通知并等待 WebSocket 等被劫持连接结束。该步骤可与普通请求排空并行。
 3. 确认请求与升级连接都已完成或退出后，再调用 `app.Shutdown`，由 Forge 逆序关闭注册的依赖。排空期间保持 App 的启动 Context 有效，避免提前取消仍在使用依赖的工作。
 
+完整示例在启动期间把 SIGINT/SIGTERM 传给模块，使尚在初始化的 App 可以回滚。启动完成后，退出信号会停止接纳新请求并关闭已升级的连接。示例等待普通和升级 handler 全部退出后再关闭 App。`Server.Close` 可以取消未排空的普通连接，示例仍会等这些 handler 返回。如果 handler 超过最后的等待期限，示例以错误退出进程，避免在 handler 仍运行时关闭依赖。仅需注册 Gin 路由时，可直接使用 Forge 托管的监听与 `app.RunContext()`。 [外部 Server 示例源码](../../examples/external-server/cmd/server/main.go) · [应用启动指南](app.md#启动一个应用)
+
+从仓库根目录运行示例，使用 `curl -fsS http://127.0.0.1:8080/health/ready` 检查就绪状态，再按 `Ctrl+C` 关停。
+
+```sh
+GIN_MODE=release FORGE_ENV=production go run ./examples/external-server/cmd/server \
+  -config examples/web-only/configs
+```
+
+示例的 `/upgrade` 用简单的 HTTP/1.1 升级协议演示连接所有权。业务中的 WebSocket 路由应使用自身协议的关闭流程，并在完成所有依赖相关工作后才退出 handler 或解除连接追踪。
+
 ## 常见问题
 
 | 现象 | 操作 |
