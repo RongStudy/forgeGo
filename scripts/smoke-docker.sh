@@ -24,6 +24,9 @@ cmp LICENSE "$temp/LICENSE"
 test -s "$temp/licenses/Go-LICENSE"
 test -s "$temp/licenses/go.uber.org/zap/LICENSE"
 test -s "$temp/licenses/go.mongodb.org/mongo-driver/v2/THIRD-PARTY-NOTICES"
+prometheus_dir=$(go list -mod=readonly -m -f '{{.Dir}}' github.com/prometheus/client_golang)
+gddo_license=internal/github.com/golang/gddo/LICENSE
+cmp "$prometheus_dir/$gddo_license" "$temp/licenses/github.com/prometheus/client_golang/$gddo_license"
 published=$(docker port "$id" 8080/tcp)
 port=$(printf '%s\n' "$published" | awk -F: '{print $NF}')
 test -n "$port"

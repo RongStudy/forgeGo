@@ -388,7 +388,7 @@ trusted_proxies = []
 
 - `Init`：创建 Engine、注册 Forge 中间件和业务路由。
 - `Start`：创建 Listener 并启动 `http.Server.Serve` Goroutine。
-- `Stop`：调用 `http.Server.Shutdown(ctx)`，超时后按策略调用 Close，并等待 Serve Goroutine 结束。
+- `Stop`：先停止接收新请求，再在 `server.shutdown_timeout` 内调用 `http.Server.Shutdown(ctx)`。超时后调用 `Close` 取消剩余连接，并在 `app.shutdown_timeout` 的剩余预算内等待已接纳的 handler 返回；总预算耗尽时记录等待错误，再继续逆序清理其他模块。
 - 将 `http.ErrServerClosed` 视为正常退出。
 - WebSocket/hijacked connections 如有使用，必须通过业务注册的 shutdown hooks 单独通知和清理。
 - `WithoutListener()` 只装配 HTTP Handler。外部 Server 由调用方先排空普通请求并清理被劫持的连接，再关闭 App。`WithShutdownHook` 仅用于 Forge 托管监听。

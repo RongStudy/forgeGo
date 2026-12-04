@@ -5,6 +5,8 @@ package httpclient
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -96,6 +98,34 @@ func TestInvalidPublicConfigRetainsRestartRequired(t *testing.T) {
 				t.Fatalf("reload changed the registry or snapshot: %v", err)
 			}
 		})
+	}
+}
+
+func TestPublicHTTPConfigDirectoryDoesNotReplaceSnapshot(t *testing.T) {
+	root := t.TempDir()
+	writeConfig(t, root, "base/httpclient.toml", "[httpclient]\nenabled=true")
+	a, err := forge.New(forge.WithConfigDir(root), forge.WithEnvironment(config.Development), forge.WithModules(New()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Shutdown(context.Background()) })
+	version := a.Config().Version()
+	registry, err := RegistryFrom(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "development", "httpclient.toml"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	err = a.ReloadConfig(t.Context())
+	if !errors.Is(err, config.ErrSource) || !errors.Is(err, forge.ErrRestartRequired) {
+		t.Fatalf("expected HTTP source and restart errors, got %v", err)
+	}
+	if got, err := RegistryFrom(a); err != nil || got != registry || a.Config().Version() != version {
+		t.Fatalf("failed reload changed the registry or snapshot: %v", err)
 	}
 }
 

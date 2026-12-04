@@ -8,7 +8,7 @@ Toolkit 的 [Config](toolkit/config/README.md)、[Logger](toolkit/logger/README.
 
 最低 Go **1.26.0**。开发和发布构建使用 **1.26.11**，CI 另用 **1.26.0** 验证构建、测试和 `go vet`。
 
-[按模块查阅使用指南](docs/guides/README.md) · [快速开始](docs/QUICKSTART.md) · [部署与排障](docs/guides/deployment.md)
+[按模块查阅使用指南](docs/guides/README.md) · [快速开始](docs/QUICKSTART.md) · [部署与排障](docs/guides/deployment.md) · [更新日志](CHANGELOG.md)
 
 ## 首次运行 HTTP 应用
 

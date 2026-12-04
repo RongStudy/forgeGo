@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -71,6 +72,9 @@ type Module struct {
 	server          *http.Server
 	listener        net.Listener
 	done            chan struct{}
+	requestsMu      sync.Mutex
+	activeRequests  int
+	requestsDrained chan struct{}
 	alive           atomic.Bool
 	address         atomic.Value
 	routes          []Routes
@@ -190,7 +194,8 @@ func (m *Module) Init(ctx context.Context, a *forge.App) (result error) {
 		}
 	}
 	dur := func(s string) time.Duration { d, _ := time.ParseDuration(s); return d }
-	m.server = &http.Server{Addr: m.cfg.Addr, Handler: bindRequestContext(a, e.Handler()), ReadHeaderTimeout: dur(m.cfg.ReadHeaderTimeout), ReadTimeout: dur(m.cfg.ReadTimeout), WriteTimeout: dur(m.cfg.WriteTimeout), IdleTimeout: dur(m.cfg.IdleTimeout), MaxHeaderBytes: m.cfg.MaxHeaderBytes, BaseContext: func(net.Listener) context.Context { return ctx }}
+	handler := bindRequestContext(a, e.Handler())
+	m.server = &http.Server{Addr: m.cfg.Addr, Handler: m.trackRequests(handler), ReadHeaderTimeout: dur(m.cfg.ReadHeaderTimeout), ReadTimeout: dur(m.cfg.ReadTimeout), WriteTimeout: dur(m.cfg.WriteTimeout), IdleTimeout: dur(m.cfg.IdleTimeout), MaxHeaderBytes: m.cfg.MaxHeaderBytes, BaseContext: func(net.Listener) context.Context { return ctx }}
 	return a.Provide("gin", e)
 }
 
@@ -227,14 +232,22 @@ func (m *Module) Started(ctx context.Context) {
 	}
 }
 
-// Stop drains HTTP requests, forces Close on deadline, and waits for Serve.
+// Stop drains HTTP requests, forces Close on the HTTP deadline, and waits for
+// admitted handlers within the remaining App shutdown budget.
 func (m *Module) Stop(ctx context.Context) error {
 	if m.listener == nil {
 		m.alive.Store(false)
 		return nil
 	}
+	m.requestsMu.Lock()
+	m.requestsDrained = make(chan struct{})
+	drained := m.requestsDrained
+	if m.activeRequests == 0 {
+		close(drained)
+	}
+	m.requestsMu.Unlock()
 	d, _ := time.ParseDuration(m.cfg.ShutdownTimeout)
-	ctx, cancel := context.WithTimeout(ctx, d)
+	grace, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
 	var hooksDone chan error
 	if len(m.hooks) != 0 {
@@ -245,13 +258,13 @@ func (m *Module) Stop(ctx context.Context) error {
 			var err error
 			for _, hook := range m.hooks {
 				if hook != nil {
-					err = errors.Join(err, hook(ctx))
+					err = errors.Join(err, hook(grace))
 				}
 			}
 			hooksDone <- err
 		})
 	}
-	err := m.server.Shutdown(ctx)
+	err := m.server.Shutdown(grace)
 	if err != nil {
 		err = errors.Join(err, m.server.Close())
 	}
@@ -263,9 +276,45 @@ func (m *Module) Stop(ctx context.Context) error {
 	<-m.done
 	m.listener = nil
 	if hooksDone != nil {
-		err = errors.Join(err, <-hooksDone)
+		select {
+		case hookErr := <-hooksDone:
+			err = errors.Join(err, hookErr)
+		case <-ctx.Done():
+			err = errors.Join(err, fmt.Errorf("wait for HTTP shutdown hooks: %w", ctx.Err()))
+		}
+	}
+	select {
+	case <-drained:
+	default:
+		select {
+		case <-drained:
+		case <-ctx.Done():
+			err = errors.Join(err, fmt.Errorf("wait for HTTP handlers: %w", ctx.Err()))
+		}
 	}
 	return err
+}
+
+func (m *Module) trackRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m.requestsMu.Lock()
+		if m.requestsDrained != nil {
+			m.requestsMu.Unlock()
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		m.activeRequests++
+		m.requestsMu.Unlock()
+		defer func() {
+			m.requestsMu.Lock()
+			m.activeRequests--
+			if m.activeRequests == 0 && m.requestsDrained != nil {
+				close(m.requestsDrained)
+			}
+			m.requestsMu.Unlock()
+		}()
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Address returns the actual listening address after a successful Start.

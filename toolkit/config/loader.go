@@ -202,10 +202,18 @@ func (l *Loader) readDir(ctx context.Context, s *Snapshot, root *os.Root, name s
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+		if strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
-		switch ext := filepath.Ext(entry.Name()); {
+		ext := filepath.Ext(entry.Name())
+		if entry.IsDir() {
+			// A public file for a named section must be a regular file.
+			// Leave unrelated directories to their own source scanners.
+			if _, named := s.namedFiles[strings.TrimSuffix(entry.Name(), ext)]; !named || !strings.EqualFold(ext, ".toml") {
+				continue
+			}
+		}
+		switch {
 		case ext == ".toml":
 		case strings.EqualFold(ext, ".toml"):
 			// Silently skipping "redis.TOML" would leave production running with

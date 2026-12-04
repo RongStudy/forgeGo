@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -116,6 +117,72 @@ func TestRetryGuardAndExhaustion(t *testing.T) {
 	_, err = c.Do(makeReq(http.MethodGet), WithCallBeforeAttempt(func(r *http.Request, _ AttemptInfo) error { r.Header["x-IDEMPOTENCY-key"] = nil; return nil }))
 	if !errors.Is(err, ErrReservedHeader) || calls.Load() != 6 {
 		t.Fatalf("hook bypass: %d %v", calls.Load(), err)
+	}
+}
+
+func TestRetryBackoffContextError(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		want          error
+		kind          ErrorKind
+		transportErr  error
+		attemptStatus int
+		attemptKind   ErrorKind
+	}{
+		{name: "canceled", want: context.Canceled, kind: KindCanceled, attemptStatus: http.StatusServiceUnavailable},
+		{name: "deadline", want: context.DeadlineExceeded, kind: KindTimeout, attemptStatus: http.StatusServiceUnavailable},
+		{name: "canceled after transport failure", want: context.Canceled, kind: KindCanceled, transportErr: syscall.ECONNRESET, attemptKind: KindTransport},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				cfg := DefaultConfig()
+				cfg.Timeout = 20 * time.Second
+				policy := DefaultRetryPolicy()
+				policy.Enabled = true
+				policy.InitialInterval = 2 * time.Second
+				policy.Jitter = false
+				calls := 0
+				c := clientFor(t, cfg, WithRetryPolicy(policy), WithRetryHook(func(_ context.Context, e RetryEvent) {
+					if e.Phase != RetryScheduled {
+						t.Errorf("unexpected retry phase: %s", e.Phase)
+						return
+					}
+					if test.want == context.Canceled {
+						time.AfterFunc(time.Second, cancel)
+					} else {
+						// Consume part of the outer budget after delay planning so
+						// the deadline expires while waiting, not during planning.
+						time.Sleep(9 * time.Second)
+					}
+				}), WithRoundTripper(roundTripFunc(func(*http.Request) (*http.Response, error) {
+					calls++
+					if test.transportErr != nil {
+						return nil, test.transportErr
+					}
+					return &http.Response{StatusCode: test.attemptStatus, Body: http.NoBody}, nil
+				})))
+				req, err := c.NewRequest(ctx, http.MethodGet, "https://example.test/")
+				if err != nil {
+					t.Fatal(err)
+				}
+				meta, err := c.DoJSON(req, nil)
+				if !errors.Is(err, test.want) || errors.Is(err, ErrRetryExhausted) || calls != 1 {
+					t.Fatalf("calls = %d, error = %v, want %v without exhaustion", calls, err, test.want)
+				}
+				if test.transportErr != nil && !errors.Is(err, test.transportErr) {
+					t.Fatalf("prior transport failure %v missing from error chain: %v", test.transportErr, err)
+				}
+				failure, ok := errors.AsType[*Error](err)
+				if !ok || failure.Kind() != test.kind || meta.StatusCode != test.attemptStatus || meta.Attempts != 1 {
+					t.Fatalf("error classification or response metadata lost: %v, %v", err, meta)
+				}
+				if attempts := failure.Attempts(); len(attempts) != 1 || attempts[0].StatusCode != test.attemptStatus || attempts[0].Kind != test.attemptKind {
+					t.Fatalf("prior attempt summary lost: %+v", attempts)
+				}
+			})
+		})
 	}
 }
 

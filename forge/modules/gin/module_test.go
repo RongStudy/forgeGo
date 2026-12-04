@@ -360,6 +360,81 @@ func (d *drainDependency) Stop(context.Context) error {
 	return nil
 }
 
+func TestManagedServerWaitsForHandlersAfterForcedClose(t *testing.T) {
+	dependency := &drainDependency{stopped: make(chan struct{})}
+	started, canceled, release, cleaned := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	finishRequest := sync.OnceFunc(func() { close(release) })
+	m := httpmodule.New(httpmodule.WithDependencies(dependency.Name()), httpmodule.WithRoutes(func(_ *forge.App, e *native.Engine) error {
+		e.GET("/drain", func(c *native.Context) {
+			defer close(cleaned)
+			close(started)
+			<-c.Request.Context().Done()
+			close(canceled)
+			<-release
+			select {
+			case <-dependency.stopped:
+				t.Error("dependency stopped during handler cleanup")
+			default:
+			}
+		})
+		return nil
+	}))
+	a := newApp(t, m, nil, map[string]any{"shutdown_timeout": "20ms"}, dependency)
+	defer finishRequest()
+	if err := a.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+m.Address()+"/drain", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestDone := make(chan error, 1)
+	go func() {
+		res, err := http.DefaultClient.Do(req)
+		if res != nil {
+			_ = res.Body.Close()
+		}
+		requestDone <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("request did not reach handler", ctx.Err())
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- a.Shutdown(ctx) }()
+	select {
+	case <-canceled:
+	case <-ctx.Done():
+		t.Fatal("forced close did not cancel the request", ctx.Err())
+	}
+	if err := <-requestDone; err == nil {
+		t.Fatal("client request survived forced close")
+	}
+	select {
+	case <-dependency.stopped:
+		t.Fatal("dependency stopped before handler cleanup finished")
+	case <-time.After(50 * time.Millisecond):
+		// Give shutdown a chance to reach and block at the handler join.
+	}
+	finishRequest()
+	if err := <-stopped; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("shutdown did not preserve the HTTP timeout: %v", err)
+	}
+	select {
+	case <-cleaned:
+	default:
+		t.Fatal("handler still running after shutdown")
+	}
+	select {
+	case <-dependency.stopped:
+	default:
+		t.Fatal("dependency was not stopped")
+	}
+}
+
 func TestExternalServerDrainsBeforeAppShutdown(t *testing.T) {
 	dependency := &drainDependency{stopped: make(chan struct{})}
 	started, release, externalShutdown := make(chan struct{}), make(chan struct{}), make(chan struct{})

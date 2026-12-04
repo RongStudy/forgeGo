@@ -263,6 +263,26 @@ func TestModuleClosesPreviouslyCreatedClientsOnConstructionFailure(t *testing.T)
 	}
 }
 
+func TestPreflightRejectsPublicHTTPConfigDirectory(t *testing.T) {
+	for _, layer := range []string{"base", "test"} {
+		t.Run(layer, func(t *testing.T) {
+			root := t.TempDir()
+			opts := []forge.Option{forge.WithConfigDir(root), forge.WithEnvironment(config.Test), forge.WithModules(New())}
+			if _, err := forge.Preflight(t.Context(), nil, opts...); err != nil {
+				t.Fatalf("missing optional HTTP file: %v", err)
+			}
+			dir := filepath.Join(root, layer, "httpclient.toml")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			_, err := forge.Preflight(t.Context(), nil, opts...)
+			if !errors.Is(err, config.ErrSource) || !strings.Contains(err.Error(), dir) {
+				t.Fatalf("expected a source error for %s, got %v", dir, err)
+			}
+		})
+	}
+}
+
 func TestPreflightValidatesHTTPBindingWithoutLoadingCredentials(t *testing.T) {
 	root := t.TempDir()
 	writeConfig(t, root, "base/httpclient.toml", "[httpclient]\nenabled=true")

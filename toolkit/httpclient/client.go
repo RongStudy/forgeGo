@@ -379,12 +379,12 @@ func (c *Client) execute(req *http.Request, stream, consume bool, opts []CallOpt
 		timer := time.NewTimer(d)
 		select {
 		case <-ctx.Done():
-			timer.Stop()
-			return nil, meta, limit, newRetryError(responseFailure("wait for retry", classify(contextError(ctx), KindCanceled), meta, errors.Join(e, contextError(ctx))), summaries)
 		case <-timer.C:
 		}
-		if ctx.Err() != nil {
-			return nil, meta, limit, newRetryError(responseFailure("wait for retry", classify(contextError(ctx), KindCanceled), meta, errors.Join(e, contextError(ctx))), summaries)
+		timer.Stop()
+		if canceled := contextError(ctx); canceled != nil {
+			meta.summaries = summaries
+			return nil, meta, limit, responseFailure("wait for retry", classify(canceled, KindCanceled), meta, errors.Join(canceled, e))
 		}
 		c.reportRetry(ctx, RetryEvent{RetryStarted, result, i + 1, d})
 	}
