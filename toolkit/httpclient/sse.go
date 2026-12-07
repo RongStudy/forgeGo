@@ -63,6 +63,7 @@ type SSEStream struct {
 	parser    SSEParser
 	meta      ResponseMeta
 	limits    SSEParserLimits
+	nextErr   error // only accessed by the goroutine calling Next
 	closed    atomic.Bool
 	closeOnce sync.Once
 	closeErr  error
@@ -70,13 +71,18 @@ type SSEStream struct {
 
 // Meta returns the initial response metadata.
 func (s *SSEStream) Meta() ResponseMeta { return s.meta }
+
+// Close stops the stream and can run concurrently with Next.
 func (s *SSEStream) Close() error {
 	s.closed.Store(true)
-	return s.close(io.ErrClosedPipe)
+	return s.close(nil)
 }
 
 func (s *SSEStream) close(err error) error {
 	s.closeOnce.Do(func() {
+		if s.closed.Load() && hasOnlyCause(err, io.ErrClosedPipe) {
+			err = nil
+		}
 		s.closeErr = s.body.end(err, true)
 	})
 	return s.closeErr
@@ -91,13 +97,18 @@ func (s *SSEStream) interrupted() error {
 	}
 	// Finishing the body cancels its private context with context.Canceled.
 	// Preserve buffered events on read failures while honoring actual deadlines.
-	if context.Cause(s.body.ctx) != context.Canceled {
+	if !errors.Is(context.Cause(s.body.ctx), context.Canceled) {
 		return contextError(s.body.ctx)
 	}
 	return nil
 }
 
+// Next reads the next complete event. Once it returns an error, subsequent
+// calls return the same error without reading the parser again.
 func (s *SSEStream) Next() (Event, error) {
+	if s.nextErr != nil {
+		return Event{}, s.nextErr
+	}
 	var e Event
 	err := s.interrupted()
 	if err == nil {
@@ -111,10 +122,13 @@ func (s *SSEStream) Next() (Event, error) {
 	}
 	if err != nil {
 		_ = s.close(err)
-		if err == io.EOF {
-			return Event{}, err
+		if isCleanEOF(err) {
+			err = io.EOF
+		} else {
+			err = responseFailure("read SSE event", classify(err, KindDecode), s.meta, err)
 		}
-		return Event{}, responseFailure("read SSE event", classify(err, KindDecode), s.meta, err)
+		s.nextErr = err
+		return Event{}, err
 	}
 	return e, nil
 }
@@ -193,15 +207,24 @@ func (c *Client) openSSE(req *http.Request, cfg SSEOptions, previous *SSEState, 
 			return &eventParser{r: bufio.NewReader(r), state: s, limits: l, first: true}, nil
 		}
 	}
-	p, err := factory(struct{ io.Reader }{res.Body}, state, cfg.ParserLimits)
+	body := res.Body.(*responseBody)
+	transferred := false
+	defer func() {
+		if !transferred {
+			_ = body.Close()
+		}
+	}()
+	p, err := factory(struct{ io.Reader }{body}, state, cfg.ParserLimits)
 	if err != nil || nilValue(p) {
-		return nil, responseFailure("open SSE parser", KindDecode, m, errors.Join(err, res.Body.Close()))
+		return nil, responseFailure("open SSE parser", KindDecode, m, errors.Join(err, body.Close()))
 	}
-	return &SSEStream{body: res.Body.(*responseBody), ctx: req.Context(), parser: p, meta: m, limits: cfg.ParserLimits}, nil
+	transferred = true
+	return &SSEStream{body: body, ctx: req.Context(), parser: p, meta: m, limits: cfg.ParserLimits}, nil
 }
 
 // ReceiveSSE dispatches messages synchronously and optionally reconnects on a
-// recoverable disconnect. The original context and stream total budget span all connections.
+// recoverable disconnect. A body close error ends delivery. The original
+// context and stream total budget span all connections.
 func (c *Client) ReceiveSSE(req *http.Request, cfg SSEOptions, onEvent func(context.Context, Event) error, opts ...CallOption) error {
 	if !validSSERequest(req) || onEvent == nil {
 		return rejectBody(req, "SSE request or handler")
@@ -232,7 +255,7 @@ func (c *Client) ReceiveSSE(req *http.Request, cfg SSEOptions, onEvent func(cont
 	}
 	if timeout > 0 {
 		var drop context.CancelFunc
-		ctx, drop = context.WithTimeoutCause(ctx, timeout, attempt.Deadline)
+		ctx, drop = context.WithTimeoutCause(ctx, timeout, attempt.ErrDeadline)
 		defer drop()
 	}
 	var state *SSEState
@@ -248,23 +271,12 @@ func (c *Client) ReceiveSSE(req *http.Request, cfg SSEOptions, onEvent func(cont
 			// same budget as interrupted response bodies, retaining the cursor.
 			recoverable = state != nil && recoverableSSEOpen(err)
 		} else {
-			for {
-				var e Event
-				e, err = s.Next()
-				if err != nil {
-					break
-				}
-				if err = s.interrupted(); err != nil {
-					break
-				}
-				if e := onEvent(ctx, e); e != nil {
-					return errors.Join(e, s.Close())
-				}
+			next, streamErr, terminal := receiveEvents(ctx, s, onEvent)
+			if terminal {
+				return streamErr
 			}
-			next := s.parser.State()
-			state = &next
-			_ = s.close(err)
-			recoverable, cleanEOF = recoverableSSE(err), err == io.EOF
+			state, err = &next, streamErr
+			recoverable, cleanEOF = recoverableSSE(err), isCleanEOF(err)
 		}
 		if e := contextError(ctx); e != nil {
 			return errors.Join(err, e)
@@ -292,6 +304,28 @@ func (c *Client) ReceiveSSE(req *http.Request, cfg SSEOptions, onEvent func(cont
 	}
 }
 
+// A stream is owned here until delivery ends, including if caller code panics.
+func receiveEvents(ctx context.Context, s *SSEStream, onEvent func(context.Context, Event) error) (state SSEState, err error, terminal bool) {
+	defer func() {
+		if closeErr := s.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+			terminal = true
+		}
+	}()
+	for {
+		event, err := s.Next()
+		if err != nil {
+			return s.parser.State(), err, false
+		}
+		if err := s.interrupted(); err != nil {
+			return s.parser.State(), err, false
+		}
+		if err := onEvent(ctx, event); err != nil {
+			return SSEState{}, err, true
+		}
+	}
+}
+
 func recoverableSSEOpen(err error) bool {
 	// The request reached the transport but did not receive HTTP headers.
 	// In particular, status, negotiation, parser, and auth failures are not
@@ -303,7 +337,7 @@ func recoverableSSEOpen(err error) bool {
 // recoverableSSE lists stream-consumption failures that justify a reconnect
 // within the existing budget. Protocol, size and callback errors are not.
 func recoverableSSE(err error) bool {
-	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded)
+	return errors.Is(err, syscall.ECONNRESET) || isCleanEOF(err) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded)
 }
 
 type eventParser struct {

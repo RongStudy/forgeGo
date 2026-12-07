@@ -133,6 +133,12 @@ func assembleConfig(ctx context.Context, o *options, ordered []*entry) (*config.
 		}
 		var detail *config.Error
 		if errors.As(err, &detail) && errors.Is(err, config.ErrUnknownField) {
+			section, _, _ := strings.Cut(detail.Path, ".")
+			if strings.HasPrefix(section, "redis_") && moduleName.MatchString(section) {
+				if _, registered := schemas[section]; !registered {
+					return nil, nil, AppConfig{}, nil, fmt.Errorf("%w: %s requires a named Redis module: %w", ErrModuleNotRegistered, section, err)
+				}
+			}
 			for _, b := range missing {
 				if strings.HasPrefix(detail.Path, b.section+".") {
 					return nil, nil, AppConfig{}, nil, fmt.Errorf("%w: %s (without adapter only enabled=false is allowed): %w", ErrModuleNotRegistered, b.name, err)

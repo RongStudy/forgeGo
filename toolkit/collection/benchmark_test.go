@@ -63,7 +63,9 @@ func BenchmarkMapErr(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				collection.MapErr(src, transform)
+				if _, err := collection.MapErr(src, transform); !errors.Is(err, cause) && err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}

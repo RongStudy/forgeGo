@@ -56,7 +56,7 @@ func main() {
 | `shutdown_timeout` | `15s` | 逆序关停的总预算 |
 | `health_timeout` | `2s` | 每个模块的 readiness 探针预算，同时受调用方 Context 约束 |
 | `health_total_timeout` | `5s` | 单次 readiness 的总预算。先检查必需模块，再用剩余预算检查可选模块 |
-| `config_watch` | `false` | 实验性。设为 `true` 时要求在 development 的 `dev` 构建中显式注册 watcher。 |
+| `config_watch` | `false` | 设为 `true` 时要求在 development 的 `dev` 构建中显式注册 watcher。 |
 
 `app.Settings()` 读取静态 App 设置。`app.Config()` 返回当前不可变快照。用 `Decode` 读业务配置，用 `Source` 查覆盖来源，用 `Redacted` 生成诊断视图。模块引入分为三个步骤。导入包决定构建依赖，`WithModules` 决定实例归属，配置的 `enabled` 决定是否初始化。未注册内置模块时可以省略其配置段，或只留 `enabled = false`。
 

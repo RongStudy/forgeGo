@@ -57,7 +57,7 @@ func request(t *testing.T, method, url string, headers map[string]string) (int, 
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer res.Body.Close()
+	defer checkClose(t, res.Body)
 	b, e := io.ReadAll(res.Body)
 	if e != nil {
 		t.Fatal(e)
@@ -76,6 +76,13 @@ func (b *syncedBuffer) Write(p []byte) (int, error) {
 	return b.b.Write(p)
 }
 func (b *syncedBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return b.b.String() }
+
+func checkClose(t *testing.T, resource io.Closer) {
+	t.Helper()
+	if err := resource.Close(); err != nil {
+		t.Errorf("close test resource: %v", err)
+	}
+}
 
 func TestHTTPHealthRecoveryAndSafeAccessLog(t *testing.T) {
 	var logs syncedBuffer
@@ -290,7 +297,7 @@ func TestGracefulDrainAndShutdownHook(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer upgrade.Body.Close()
+			defer checkClose(t, upgrade.Body)
 			if upgrade.StatusCode != http.StatusSwitchingProtocols {
 				t.Fatal(upgrade.Status)
 			}
@@ -299,7 +306,7 @@ func TestGracefulDrainAndShutdownHook(t *testing.T) {
 				client := &http.Client{Timeout: 3 * time.Second}
 				res, e := client.Get("http://" + m.Address() + "/drain")
 				if e == nil {
-					defer res.Body.Close()
+					defer checkClose(t, res.Body)
 					b, r := io.ReadAll(res.Body)
 					if r != nil {
 						e = r
@@ -554,7 +561,7 @@ func TestBindFailureAndDuplicateRoutes(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer occupied.Close()
+	defer checkClose(t, occupied)
 	m := httpmodule.New()
 	a := newApp(t, m, nil, map[string]any{"addr": occupied.Addr().String()})
 	if e := a.Start(context.Background()); e == nil || a.State() != forge.StateFailed {

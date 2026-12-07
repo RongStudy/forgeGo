@@ -14,8 +14,115 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 )
+
+func checkBodyClose(t *testing.T, body io.Closer) {
+	t.Helper()
+	if err := body.Close(); err != nil {
+		t.Errorf("close response body: %v", err)
+	}
+}
+
+func TestWrappedResponseEOF(t *testing.T) {
+	readFailure := errors.New("response read failed")
+	for _, tc := range []struct {
+		name    string
+		bodyErr error
+		wantErr error
+	}{
+		{"wrapped EOF", fmt.Errorf("read complete: %w", io.EOF), nil},
+		{"joined EOF and failure", errors.Join(io.EOF, readFailure), readFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := clientFor(t, DefaultConfig(), WithRoundTripper(roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(iotest.ErrReader(tc.bodyErr))}, nil
+			})))
+			req, err := c.NewRequest(t.Context(), http.MethodGet, "https://example.test/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := c.DoText(req); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("response error = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestClosedPipeAttemptClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		otherCause error
+		kind       ErrorKind
+	}{
+		{"wrapped closed pipe", nil, KindTransport},
+		{"closed pipe with timeout", context.DeadlineExceeded, KindTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transportErr := fmt.Errorf("transport failed: %w", errors.Join(io.ErrClosedPipe, tc.otherCause))
+			var observed []Observation
+			c := clientFor(t, DefaultConfig(), WithRoundTripper(roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, transportErr
+			})), WithObserver(func(_ context.Context, event Observation) {
+				if event.Phase == ObserveAttemptHeaders || event.Phase == ObserveCallDone {
+					observed = append(observed, event)
+				}
+			}))
+			req, err := c.NewRequest(t.Context(), http.MethodGet, "https://example.test/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.Do(req)
+			failure, ok := errors.AsType[*Error](err)
+			if !ok || failure.Kind() != tc.kind {
+				t.Fatalf("Do error = %v, want kind %q", err, tc.kind)
+			}
+			if !errors.Is(err, io.ErrClosedPipe) || tc.otherCause != nil && !errors.Is(err, tc.otherCause) {
+				t.Fatalf("Do error lost a cause: %v", failure.Unwrap())
+			}
+			if attempts := failure.Attempts(); len(attempts) != 1 || attempts[0].Number != 1 || attempts[0].Kind != tc.kind {
+				t.Errorf("attempt summaries = %+v, want one attempt with kind %q", attempts, tc.kind)
+			}
+			if len(observed) != 2 || observed[0].Phase != ObserveAttemptHeaders || observed[1].Phase != ObserveCallDone {
+				t.Fatalf("unexpected observations: %+v", observed)
+			}
+			for _, event := range observed {
+				if event.Kind != tc.kind {
+					t.Errorf("%s observation kind = %q, want %q", event.Phase, event.Kind, tc.kind)
+				}
+			}
+		})
+	}
+}
+
+func TestClosingResponseBodyIsNotAnObservedFailure(t *testing.T) {
+	var observed []Observation
+	c := clientFor(t, DefaultConfig(), WithRoundTripper(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("unread"))}, nil
+	})), WithObserver(func(_ context.Context, event Observation) {
+		if event.Phase == ObserveBodyDone || event.Phase == ObserveCallDone {
+			observed = append(observed, event)
+		}
+	}))
+	req, err := c.NewRequest(t.Context(), http.MethodGet, "https://example.test/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Stream(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := res.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := res.Body.Read(make([]byte, 1)); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("read after explicit close: %v", err)
+	}
+	if len(observed) != 2 || observed[0].Phase != ObserveBodyDone || observed[1].Phase != ObserveCallDone || observed[0].Kind != "" || observed[1].Kind != "" {
+		t.Fatalf("unexpected observations: %+v", observed)
+	}
+}
 
 func TestBodylessSuccessIgnoresContentEncoding(t *testing.T) {
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -156,7 +263,7 @@ func TestPanickingAttemptClosesUnpublishedResponse(t *testing.T) {
 			c := clientFor(t, cfg, WithRoundTripper(rt), opt)
 			func() {
 				defer func() {
-					if got := recover(); got != boom {
+					if got := recover(); got != boom { //nolint:errorlint // Assert the original panic value, including its identity.
 						t.Fatalf("recovered %v, want original panic", got)
 					}
 				}()
@@ -241,7 +348,7 @@ func TestOwnedTransportInspectsAllCodingsBeforeGzipDecoding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer res.Body.Close()
+			defer checkBodyClose(t, res.Body)
 			body, err := io.ReadAll(res.Body)
 			if res.Uncompressed || len(res.Header.Values("Content-Encoding")) != 2 || err != nil || bytes.Equal(body, []byte("fixture")) || (res.ProtoMajor == 2) != h2 {
 				t.Fatalf("raw response lost coding metadata or bytes: %s, %v, %v", res.Proto, res.Header, err)
@@ -295,7 +402,7 @@ func TestAutoGzipPreservesNativeOptOuts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer res.Body.Close()
+			defer checkBodyClose(t, res.Body)
 			if res.Uncompressed || res.Header.Get("Content-Encoding") != "gzip" || res.Header.Get("X-Test-Accept-Encoding") != tc.accept {
 				t.Fatalf("unexpected gzip negotiation: %t, %v", res.Uncompressed, res.Header)
 			}

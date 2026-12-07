@@ -12,8 +12,10 @@ import (
 	"github.com/RongStudy/forgeGo/toolkit/httpclient/internal/attempt"
 )
 
+// ErrCircuitOpen indicates an open circuit or an exhausted half-open probe budget.
 var ErrCircuitOpen = errors.New("httpclient resilience: circuit open")
 
+// BreakerState is the current admission state of a circuit breaker.
 type BreakerState string
 
 const (
@@ -22,14 +24,18 @@ const (
 	BreakerHalfOpen BreakerState = "half_open"
 )
 
+// BreakerConfig selects either a consecutive-failure threshold or a sample window.
 type BreakerConfig struct {
 	ConsecutiveFailures, WindowSize, MinSamples, HalfOpenMax int
 	FailureRatio                                             float64
 	OpenFor                                                  time.Duration
 	IsFailure                                                func(client.AttemptResult) bool
 	// OnChange runs outside the state lock and must be safe for concurrent calls.
+	// Notifications may arrive out of order across goroutines.
 	OnChange func(from, to BreakerState)
 }
+
+// Breaker is a concurrency-safe process-local circuit breaker. Do not copy it.
 type Breaker struct {
 	cfg                                         BreakerConfig
 	mu                                          sync.Mutex
@@ -40,6 +46,7 @@ type Breaker struct {
 	window                                      []bool
 }
 
+// NewBreaker creates a closed circuit breaker. HalfOpenMax defaults to one.
 func NewBreaker(cfg BreakerConfig) (*Breaker, error) {
 	if cfg.HalfOpenMax == 0 {
 		cfg.HalfOpenMax = 1
@@ -72,6 +79,8 @@ func (b *Breaker) refresh() func() {
 	}
 	return nil
 }
+
+// State returns the current state and advances an expired open circuit to half-open.
 func (b *Breaker) State() BreakerState {
 	b.mu.Lock()
 	f := b.refresh()
@@ -84,20 +93,27 @@ func (b *Breaker) State() BreakerState {
 }
 func (b *Breaker) start() (uint64, error) {
 	b.mu.Lock()
-	f := b.refresh()
-	defer func() {
-		b.mu.Unlock()
-		if f != nil {
-			f()
-		}
-	}()
+	notify := b.refresh()
 	if b.state == BreakerOpen || b.state == BreakerHalfOpen && b.active >= b.cfg.HalfOpenMax {
+		b.mu.Unlock()
 		return 0, ErrCircuitOpen
 	}
 	if b.state == BreakerHalfOpen {
 		b.active++
 	}
-	return b.generation, nil
+	generation := b.generation
+	b.mu.Unlock()
+	if notify != nil {
+		delivered := false
+		defer func() {
+			if !delivered {
+				b.complete(generation, false, true)
+			}
+		}()
+		notify()
+		delivered = true
+	}
+	return generation, nil
 }
 func (b *Breaker) complete(g uint64, fail, ignore bool) {
 	b.mu.Lock()
@@ -181,7 +197,7 @@ func WithBreaker(b *Breaker) client.AttemptMiddleware {
 				m.StatusCode = res.StatusCode
 				m.Protocol = res.Proto
 			}
-			localCancellation := req.Context().Err() != nil && !errors.Is(err, attempt.DownstreamTimeout)
+			localCancellation := req.Context().Err() != nil && !errors.Is(err, attempt.ErrDownstreamTimeout)
 			ignore := localCancellation || errors.Is(err, context.Canceled) || errors.Is(err, ErrAdmissionRejected) || errors.Is(err, ErrCircuitOpen)
 			if e, ok := errors.AsType[*client.Error](err); ok {
 				switch e.Kind() {

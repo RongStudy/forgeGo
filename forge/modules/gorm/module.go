@@ -18,7 +18,7 @@ var (
 	// ErrMissingDialector means the caller did not provide a GORM dialect.
 	ErrMissingDialector = errors.New("database GORM dialector is required")
 	// ErrPoolMismatch means the dialector did not use the supplied SQL pool.
-	ErrPoolMismatch = errors.New("GORM dialector must use the supplied database pool")
+	ErrPoolMismatch = errors.New("dialector must use the supplied database pool")
 )
 
 // DialectorFunc binds a fresh GORM dialect to the supplied SQL pool (for example

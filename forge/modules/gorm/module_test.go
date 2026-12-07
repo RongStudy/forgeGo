@@ -60,12 +60,20 @@ func TestGORMRejectsDifferentPool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	defer func() {
+		if err := pool.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	other, err := driver.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer other.Close()
+	defer func() {
+		if err := other.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	a := newApp(t, module.New(func(context.Context, database.Config) (*sql.DB, error) { return pool, nil },
 		func(context.Context, *sql.DB) gorm.Dialector { return gormlite.OpenDB(other) }))
 	if err := a.Start(t.Context()); !errors.Is(err, module.ErrPoolMismatch) {

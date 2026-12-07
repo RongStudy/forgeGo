@@ -1,6 +1,6 @@
 // Package httpclient provides bounded, explicitly owned outbound HTTP clients.
-// Streaming, replayable body factories, multipart, downloads, SSE, custom
-// transports, native access, and pipeline extensions are experimental.
+// The package supports streaming requests and responses, file transfers, SSE,
+// and opt-in transport and request-pipeline extensions.
 package httpclient
 
 import (
@@ -9,7 +9,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -116,10 +115,30 @@ func (e *Error) Attempts() []AttemptSummary {
 }
 
 func errorKind(err error) ErrorKind {
-	if err == nil || err == io.EOF || err == io.ErrClosedPipe {
+	if err == nil {
 		return ""
 	}
 	return classify(err, KindTransport)
+}
+
+// hasOnlyCause matches a sentinel through wrappers with a single cause.
+func hasOnlyCause(err, target error) bool {
+	for err != nil {
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+			causes := joined.Unwrap()
+			if len(causes) != 1 {
+				return false
+			}
+			err = causes[0]
+			continue
+		}
+		cause := errors.Unwrap(err)
+		if cause == nil {
+			return errors.Is(err, target)
+		}
+		err = cause
+	}
+	return false
 }
 
 func failure(op string, kind ErrorKind, cause error) *Error {

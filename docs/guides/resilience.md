@@ -4,7 +4,7 @@
 
 `toolkit/httpclient/resilience` 提供进程内的限速、并发门控和熔断，三个能力可以单独使用。通过 `httpclient.WithAttemptMiddleware` 安装到独立客户端。Forge 使用 `httpmodule.WithClientOptions(name, option)` 将同一选项配置给命名服务。
 
-这些接口属于实验范围，升级时请查阅版本说明。 [HTTP Client 接口稳定性](httpclient.md#接口稳定性)
+这些接口在 `v1.0.0` 属实验范围，计划自包含这些变更的后续版本起纳入稳定兼容承诺。 [HTTP Client 接口稳定性](httpclient.md#接口稳定性)
 
 ```go
 package downstream
@@ -46,6 +46,6 @@ func Guard() (httpclient.Option, error) {
 
 ## 观察熔断行为
 
-熔断器从 `closed` 开始，达到失败阈值后进入 `open`，之后的尝试会收到 `ErrCircuitOpen`，包括同一调用的下一次应用层重试。达到 `OpenFor` 后进入 `half_open` 并允许有限并发探测。每次 Toolkit 尝试在响应头阶段判断结果，默认将下游传输错误（含下游超时）和 HTTP `5xx` 计为失败。调用方取消或超时、门控拒绝和策略类错误会被排除。需要业务判定时提供 `IsFailure`，用 `State()` 或 `OnChange` 观察状态。
+熔断器从 `closed` 开始，达到失败阈值后进入 `open`，之后的尝试会收到 `ErrCircuitOpen`，包括同一调用的下一次应用层重试。达到 `OpenFor` 后进入 `half_open` 并允许有限并发探测。每次 Toolkit 尝试在响应头阶段判断结果，默认将下游传输错误（含下游超时）和 HTTP `5xx` 计为失败。调用方取消或超时、门控拒绝和策略类错误会被排除。需要业务判定时提供 `IsFailure`，用 `State()` 或 `OnChange` 观察状态。状态通知在锁外执行，回调需支持并发，并发通知可能乱序到达。
 
 例如阈值允许重试时，`503 → 503 → 200` 产生两个失败样本和一个成功样本。Go Transport 在一次尝试内部执行的恢复不单独采样。之后的响应体读取、JSON 解码和 `AfterHeaders` 回调也不影响该样本。面向多个副本的限额和故障控制由部署架构另行处理。验证可运行 `go test -race ./toolkit/httpclient/resilience`。[出站 HTTP 调用所有权](httpclient.md#请求类型和响应所有权)

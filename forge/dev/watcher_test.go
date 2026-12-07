@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -45,6 +46,13 @@ func quiet(t *testing.T, ch <-chan struct{}, duration time.Duration) {
 	case <-ch:
 		t.Fatal("unexpected reload")
 	case <-time.After(duration):
+	}
+}
+
+func closeWatcher(t *testing.T, w *dev.Watcher) {
+	t.Helper()
+	if err := w.Close(); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -99,7 +107,7 @@ func TestFileWatchRecoversAfterParentReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer w.Close()
+	defer closeWatcher(t, w)
 	awaitValue := func(want string) {
 		t.Helper()
 		deadline := time.NewTimer(4 * time.Second)
@@ -140,7 +148,7 @@ func TestDirectoryAndRecursiveNewSubdirectories(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			defer w.Close()
+			defer closeWatcher(t, w)
 			replacement(t, filepath.Join(root, "direct.toml"), "direct")
 			await(t, calls)
 			replacement(t, filepath.Join(sub, "nested.toml"), "nested")
@@ -168,7 +176,7 @@ func TestCloseCancelsAndWaitsForCallback(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer w.Close()
+	defer closeWatcher(t, w)
 	write(t, filepath.Join(root, "new.toml"), "value")
 	await(t, started)
 	var wg sync.WaitGroup
@@ -194,7 +202,7 @@ func TestWatcherErrorsAndParentCancellation(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer w.Close()
+	defer closeWatcher(t, w)
 	replacement(t, filepath.Join(root, "value.toml"), "x")
 	select {
 	case err := <-errs:
@@ -210,9 +218,49 @@ func TestWatcherErrorsAndParentCancellation(t *testing.T) {
 		t.Fatal("undebounced callbacks")
 	}
 }
+
+func TestFileWatchRejectsDirectoryAndAcceptsMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.toml")
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := make(chan struct{}, 2)
+	reload := func(context.Context) error {
+		reloaded <- struct{}{}
+		return nil
+	}
+	opts := dev.WatchOptions{Files: []string{path}, Debounce: 20 * time.Millisecond}
+	w, err := dev.Watch(t.Context(), opts, reload)
+	if w != nil {
+		closeWatcher(t, w)
+		t.Fatal("directory accepted as a file target")
+	}
+	if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("directory watch error = %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	w, err = dev.Watch(t.Context(), opts, reload)
+	if err != nil {
+		t.Fatalf("missing file rejected: %v", err)
+	}
+	defer closeWatcher(t, w)
+	replacement(t, path, "name = 'created'")
+	await(t, reloaded)
+}
 func TestBadTargets(t *testing.T) {
 	root := t.TempDir()
-	for _, opts := range []dev.WatchOptions{{}, {Dirs: []string{root}, Debounce: -1}, {Files: []string{filepath.Join(root, "hidden.tmp")}}, {Dirs: []string{filepath.Join(root, "absent")}}, {Dirs: []string{""}}} {
+	file := filepath.Join(root, "settings.toml")
+	write(t, file, "name = 'test'")
+	for _, opts := range []dev.WatchOptions{
+		{},
+		{Dirs: []string{root}, Debounce: -1},
+		{Files: []string{filepath.Join(root, "hidden.tmp")}},
+		{Dirs: []string{filepath.Join(root, "absent")}},
+		{Dirs: []string{""}},
+		{Dirs: []string{file}, Recursive: true},
+	} {
 		if w, e := dev.Watch(context.Background(), opts, func(context.Context) error { return nil }); w != nil || e == nil {
 			if w != nil {
 				_ = w.Close()

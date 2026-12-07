@@ -205,9 +205,11 @@ func (c *Client) NewRequest(ctx context.Context, method, target string, opts ...
 		// Keep a native factory on the original for managed operation replay
 		// and external composition. The sent attempt will not expose GetBody.
 		req.ContentLength = ro.body.size
-		opener := ro.body.open
 		if !ro.body.oneShot {
-			req.GetBody = func() (io.ReadCloser, error) { return &lazyBody{opener: opener, ctx: ctx}, nil }
+			opener, multipart := ro.body.open, ro.body.multipart != nil
+			req.GetBody = func() (io.ReadCloser, error) {
+				return &lazyBody{opener: opener, ctx: ctx, multipart: multipart}, nil
+			}
 		}
 	}
 	return req, nil

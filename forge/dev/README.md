@@ -1,7 +1,8 @@
 # Development watcher
 
 `forge/dev`, `app.config_watch`, `App.RegisterConfigWatcher`, `App.ReloadConfig`,
-and `forge.ConfigWatchStarter` are experimental.
+and `forge.ConfigWatchStarter` were experimental in `v1.0.0`. The stability
+commitment begins with the release that ships these changes.
 [Compatibility policy](../../docs/OPERATIONS.md#版本和兼容性)
 
 In a `//go:build dev` file, import `forge/dev` and call
@@ -11,7 +12,7 @@ The production version returns ErrDevelopmentFeatureUnavailable. Never publish
 a dev build. Air handles source changes independently and is not a dependency.
 
 Set Files to watch individual non-hidden `.toml` targets via their parents;
-set Dirs to watch all allowed TOML files in named directories. Combine them as
+set Dirs to watch all allowed TOML files in existing directories. Combine them as
 needed. Recursive is opt-in and registers new child directories. Debounce is
 300ms by default. With empty targets, Enable uses directories represented by
 loaded files; supply explicit targets for an initially empty configuration.

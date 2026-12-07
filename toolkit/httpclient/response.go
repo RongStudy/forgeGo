@@ -88,13 +88,16 @@ func (b *responseBody) end(err error, closeBody bool) error {
 		return nil
 	}
 	b.finished, b.result = true, err
+	if closeBody && err == nil {
+		b.result = io.ErrClosedPipe
+	}
 	b.stopCancel()
 	n := b.readBytes
 	b.mu.Unlock()
 	defer b.finish()
 	var closeErr error
 	if closeBody {
-		if err != io.EOF {
+		if !isCleanEOF(err) {
 			// Unblock concurrent reads that rely on the request context, while
 			// keeping this operation active until the native Close returns.
 			b.cancel(nil)
@@ -102,6 +105,9 @@ func (b *responseBody) end(err error, closeBody bool) error {
 		closeErr = b.closeInput()
 	}
 	if b.onDone != nil {
+		if err == nil || isCleanEOF(err) {
+			err = closeErr
+		}
 		b.onDone(err, n)
 	}
 	return closeErr
@@ -141,7 +147,7 @@ func (b *responseBody) Read(p []byte) (n int, err error) {
 	}
 	b.mu.Unlock()
 	if err != nil {
-		if err != io.EOF {
+		if !isCleanEOF(err) {
 			// Release on terminal errors even if the caller delays its final Close.
 			_ = b.end(err, true)
 		} else if b.finishOnEOF {
@@ -152,14 +158,17 @@ func (b *responseBody) Read(p []byte) (n int, err error) {
 }
 
 func (b *responseBody) readError(err error) error {
-	if err == nil || err == io.EOF {
-		return err
+	if err == nil {
+		return nil
+	}
+	if isCleanEOF(err) {
+		return io.EOF
 	}
 	return responseFailure("read response body", classify(err, KindBodyRead), b.meta, err)
 }
 
 func (b *responseBody) Close() error {
-	return b.end(io.ErrClosedPipe, true)
+	return b.end(nil, true)
 }
 
 // closeInput releases the native body without ending the operation's budget.
@@ -171,10 +180,15 @@ func (b *responseBody) closeInput() error {
 }
 
 func nonEOF(err error) error {
-	if err == io.EOF {
+	if isCleanEOF(err) {
 		return nil
 	}
 	return err
+}
+
+// isCleanEOF recognizes wrapped EOF without discarding other joined errors.
+func isCleanEOF(err error) bool {
+	return hasOnlyCause(err, io.EOF)
 }
 
 // Decoder consumes one checked success response without taking body ownership.
@@ -235,7 +249,7 @@ func (c *Client) PostJSON(ctx context.Context, target string, in, out any, opts 
 
 // DoBytes returns bounded success bytes and metadata. An error returns no partial bytes.
 func (c *Client) DoBytes(req *http.Request, opts ...CallOption) (data []byte, meta ResponseMeta, err error) {
-	err, meta = c.consume(req, opts, func(_ context.Context, _ ResponseMeta, r io.Reader) error {
+	meta, err = c.consume(req, opts, func(_ context.Context, _ ResponseMeta, r io.Reader) error {
 		var e error
 		data, e = io.ReadAll(r)
 		return e
@@ -258,7 +272,7 @@ func (c *Client) DoText(req *http.Request, opts ...CallOption) (string, Response
 // DoDecode runs a custom decoder only for a nonempty success body and verifies
 // any unread remainder still fits the body limit.
 func (c *Client) DoDecode(req *http.Request, out any, dec Decoder, opts ...CallOption) (ResponseMeta, error) {
-	err, meta := c.consume(req, opts, func(ctx context.Context, meta ResponseMeta, r io.Reader) error {
+	return c.consume(req, opts, func(ctx context.Context, meta ResponseMeta, r io.Reader) error {
 		if out == nil {
 			_, err := io.Copy(io.Discard, r)
 			return err
@@ -266,7 +280,7 @@ func (c *Client) DoDecode(req *http.Request, out any, dec Decoder, opts ...CallO
 		// Detect a truly empty body without conflating it with whitespace JSON.
 		var prefix [1]byte
 		n, err := io.ReadFull(r, prefix[:])
-		if n == 0 && err == io.EOF {
+		if n == 0 && isCleanEOF(err) {
 			return nil
 		}
 		if err != nil {
@@ -296,7 +310,6 @@ func (c *Client) DoDecode(req *http.Request, out any, dec Decoder, opts ...CallO
 		}
 		return err
 	})
-	return meta, err
 }
 
 type logCapture struct {
@@ -317,11 +330,11 @@ func (w *logCapture) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (c *Client) consume(req *http.Request, opts []CallOption, read func(context.Context, ResponseMeta, io.Reader) error) (err error, meta ResponseMeta) {
+func (c *Client) consume(req *http.Request, opts []CallOption, read func(context.Context, ResponseMeta, io.Reader) error) (meta ResponseMeta, err error) {
 	res, meta, limit, err := c.execute(req, false, true, opts)
 	if err != nil {
 		// The only nonnil response on error has already been closed.
-		return err, meta
+		return meta, err
 	}
 	body := res.Body.(*responseBody)
 	defer func() {
@@ -340,21 +353,21 @@ func (c *Client) consume(req *http.Request, opts []CallOption, read func(context
 		e.truncated = int64(len(preview)) > maxPreview || errors.Is(readErr, ErrResponseTooLarge)
 		e.preview = preview[:min(int64(len(preview)), maxPreview)]
 		if meta.exhausted {
-			return newRetryError(e, meta.summaries), meta
+			return meta, newRetryError(e, meta.summaries)
 		}
-		return e, meta
+		return meta, e
 	}
 	ctx := body.ctx
 	if body.input.ReadCloser != http.NoBody {
 		if !identityEncoding(res.Header) {
-			return responseFailure("check content encoding", KindPolicy, meta, errors.New("unsupported response content encoding")), meta
+			return meta, responseFailure("check content encoding", KindPolicy, meta, errors.New("unsupported response content encoding"))
 		}
 		if e := read(ctx, meta, body); e != nil {
-			return responseFailure("consume response", classify(e, KindBodyRead), meta, e), meta
+			return meta, responseFailure("consume response", classify(e, KindBodyRead), meta, e)
 		}
 	}
 	if e := contextError(ctx); e != nil {
-		return responseFailure("consume response", classify(e, KindBodyRead), meta, e), meta
+		return meta, responseFailure("consume response", classify(e, KindBodyRead), meta, e)
 	}
-	return nil, meta
+	return meta, nil
 }

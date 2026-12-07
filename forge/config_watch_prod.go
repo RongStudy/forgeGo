@@ -4,8 +4,8 @@ package forge
 
 import "context"
 
-// RegisterConfigWatcher is experimental and unavailable in this production build.
+// RegisterConfigWatcher returns ErrDevelopmentFeatureUnavailable in this build.
 func (*App) RegisterConfigWatcher(ConfigWatchStarter) error { return ErrDevelopmentFeatureUnavailable }
 
-// ReloadConfig is experimental and unavailable in this production build.
+// ReloadConfig returns ErrDevelopmentFeatureUnavailable in this build.
 func (*App) ReloadConfig(context.Context) error { return ErrDevelopmentFeatureUnavailable }

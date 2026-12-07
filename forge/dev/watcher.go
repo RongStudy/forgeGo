@@ -33,8 +33,9 @@ type watchSubscriptions interface {
 }
 
 // Watch starts a cancellable, standalone TOML watcher. It watches parents of
-// explicitly named files to detect atomic replacement. The caller must validate
-// initial configuration before invoking Watch and own its Close lifecycle.
+// explicitly named files to detect atomic replacement. A file target may be
+// missing, but an existing target must be a regular file. The caller must
+// validate initial configuration before invoking Watch and own its Close lifecycle.
 func Watch(ctx context.Context, opts WatchOptions, reload ReloadFunc) (*Watcher, error) {
 	return watch(ctx, opts, reload, false)
 }
@@ -101,6 +102,13 @@ func (t *targets) setup(w *fsnotify.Watcher, opts WatchOptions) error {
 		path, err := absolute(name)
 		if err != nil {
 			return err
+		}
+		info, err := os.Lstat(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("check watch file: %w", err)
+		}
+		if err == nil && !info.Mode().IsRegular() {
+			return fmt.Errorf("watch target is not a regular file: %s", path)
 		}
 		t.files[path] = true
 		parent := filepath.Dir(path)
@@ -193,10 +201,13 @@ func (t *targets) addTree(w watchSubscriptions, path string) error {
 		if err != nil {
 			return err
 		}
+		if name == path {
+			return t.add(w, name)
+		}
 		if !d.IsDir() {
 			return nil
 		}
-		if name != path && strings.HasPrefix(d.Name(), ".") {
+		if strings.HasPrefix(d.Name(), ".") {
 			return filepath.SkipDir
 		}
 		return t.add(w, name)

@@ -3,13 +3,12 @@ package redis
 import (
 	"context"
 	"errors"
-	"net"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/RongStudy/forgeGo/internal/safeerr"
 	native "github.com/redis/go-redis/v9"
+	"github.com/redis/go-redis/v9/maintnotifications"
 )
 
 var (
@@ -21,12 +20,12 @@ var (
 
 // Client owns one native single-node client and its connection pool.
 type Client struct {
-	raw      *native.Client
-	timeout  time.Duration
-	closed   atomic.Bool
-	once     sync.Once
-	closeErr error
-	dial     *ownedDialer
+	raw       *native.Client
+	timeout   time.Duration
+	closed    atomic.Bool
+	closeDone chan struct{}
+	closeErr  error
+	dial      *ownedDialer
 }
 
 // Open creates no client for disabled configuration and closes a newly created
@@ -34,8 +33,6 @@ type Client struct {
 func Open(ctx context.Context, c Config) (*Client, error) {
 	return open(ctx, c, nil)
 }
-
-type dialFunc func(context.Context, string, string) (net.Conn, error)
 
 func open(ctx context.Context, c Config, dial dialFunc) (*Client, error) {
 	if e := ctx.Err(); e != nil {
@@ -52,16 +49,31 @@ func open(ctx context.Context, c Config, dial dialFunc) (*Client, error) {
 	if retries == 0 {
 		retries = -1
 	}
-	opts := &native.Options{Addr: c.Addr, Username: c.Username, Password: c.Password, DB: c.DB, PoolSize: c.PoolSize, MinIdleConns: c.MinIdleConns, DialTimeout: dur(c.DialTimeout), ReadTimeout: dur(c.ReadTimeout), WriteTimeout: dur(c.WriteTimeout), PoolTimeout: dur(c.PoolTimeout), MaxRetries: retries, ContextTimeoutEnabled: true}
+	opts := &native.Options{
+		Addr: c.Addr, Username: c.Username, Password: c.Password, DB: c.DB,
+		PoolSize: c.PoolSize, MinIdleConns: c.MinIdleConns,
+		DialTimeout: dur(c.DialTimeout), ReadTimeout: dur(c.ReadTimeout),
+		WriteTimeout: dur(c.WriteTimeout), PoolTimeout: dur(c.PoolTimeout),
+		MaxRetries: retries, ContextTimeoutEnabled: true,
+		// Keep pipeline traffic on the configured pool and use one dial attempt
+		// per acquisition. The configured retry budget still applies to commands.
+		PipelinePoolSize: -1,
+		DialerRetries:    1,
+		// Maintenance notifications can move connections to another endpoint.
+		MaintNotificationsConfig: &maintnotifications.Config{Mode: maintnotifications.ModeDisabled},
+	}
 	if dial == nil {
 		dial = native.NewDialer(opts)
 	}
-	// The pool may dial without a request context for idle connections or
-	// recovery. Those dials still belong to this client, not its Open caller.
+	// The pool can dial independently of a command for queued requests, idle
+	// prewarming and recovery. Each network dial shares the client's lifetime.
 	life, cancel := context.WithCancel(context.Background())
-	owned := &ownedDialer{life: life, cancel: cancel, dial: dial}
+	owned := newOwnedDialer(life, cancel, dial)
 	opts.Dialer = owned.connect
-	client := &Client{raw: native.NewClient(opts), timeout: dur(c.ConnectTimeout), dial: owned}
+	client := &Client{
+		raw: native.NewClient(opts), timeout: dur(c.ConnectTimeout),
+		closeDone: make(chan struct{}), dial: owned,
+	}
 	if c.PingOnStart {
 		if e := client.Ping(ctx); e != nil {
 			return nil, errors.Join(e, client.Close())
@@ -83,44 +95,41 @@ func (c *Client) Ping(ctx context.Context) error {
 	return safeerr.Wrap("ping Redis", c.raw.Ping(ctx).Err())
 }
 
-// Close cancels and waits for owned network dials and closes the native pool once.
+// Close closes the owned connections and native client and waits for cleanup.
 func (c *Client) Close() error {
-	c.once.Do(func() {
-		c.closed.Store(true)
-		c.dial.mu.Lock()
-		c.dial.cancel()
-		c.dial.mu.Unlock()
-		c.closeErr = safeerr.Wrap("close Redis", c.raw.Close())
-		c.dial.active.Wait()
-	})
-	return c.closeErr
+	return c.CloseContext(context.Background())
 }
 
-type ownedDialer struct {
-	life   context.Context
-	cancel context.CancelFunc
-	dial   dialFunc
-	mu     sync.Mutex // serializes dial registration with cancellation
-	active sync.WaitGroup
+// CloseContext starts closing the client and waits for cleanup or ctx cancellation.
+// The context bounds only the caller's wait. Concurrent callers share the same
+// cleanup operation, and Close can retrieve its final result.
+func (c *Client) CloseContext(ctx context.Context) error {
+	if c.closed.CompareAndSwap(false, true) {
+		if ctx.Done() == nil {
+			c.finishClose()
+		} else {
+			go c.finishClose()
+		}
+	}
+	select {
+	case <-c.closeDone:
+		return c.closeErr
+	default:
+	}
+	select {
+	case <-c.closeDone:
+		return c.closeErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
-func (d *ownedDialer) connect(ctx context.Context, network, address string) (net.Conn, error) {
-	d.mu.Lock()
-	if d.life.Err() != nil {
-		d.mu.Unlock()
-		return nil, ErrClosed
-	}
-	d.active.Add(1)
-	d.mu.Unlock()
-	defer d.active.Done()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop := context.AfterFunc(d.life, cancel)
-	defer stop()
-	conn, err := d.dial(ctx, network, address)
-	if d.life.Err() != nil && err == nil {
-		_ = conn.Close()
-		return nil, ErrClosed
-	}
-	return conn, err
+func (c *Client) finishClose() {
+	// Some native operations drain before closing their transports. Close the
+	// sockets first to interrupt any I/O, including untracked Pub/Sub handshakes.
+	connErr := c.dial.closeConns()
+	nativeErr := c.raw.Close()
+	c.dial.active.Wait()
+	c.closeErr = safeerr.Wrap("close Redis", errors.Join(connErr, nativeErr, c.dial.lateCloseErr))
+	close(c.closeDone)
 }

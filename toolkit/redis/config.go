@@ -3,6 +3,7 @@ package redis
 
 import (
 	"encoding/json"
+	"math"
 	"net"
 	"strconv"
 	"time"
@@ -51,7 +52,10 @@ func (c Config) Validate() error {
 	if c.DB < 0 {
 		return bad("db", "must be non-negative")
 	}
-	if c.PoolSize < 1 || c.MinIdleConns < 0 || c.MinIdleConns > c.PoolSize {
+	if c.PoolSize < 1 || c.PoolSize > math.MaxInt32 {
+		return bad("pool_size", "must be between 1 and 2147483647")
+	}
+	if c.MinIdleConns < 0 || c.MinIdleConns > c.PoolSize {
 		return bad("pool_size", "pool size must be positive and include minimum idle")
 	}
 	if c.MaxRetries < 0 || c.MaxRetries > 10 {

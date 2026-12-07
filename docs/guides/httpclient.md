@@ -80,12 +80,12 @@ func Load(ctx context.Context, app *forge.App, id string) (Item, error) {
 
 ## 接口稳定性
 
-首个稳定版优先承诺普通请求构造、JSON／字节／文本响应、命名客户端装配和关停，以及现有重试与目标校验规则。
+`v1.0.0` 的稳定范围包括普通请求构造、JSON／字节／文本响应、命名客户端装配和关停，以及现有重试与目标校验规则。以下接口和配置在 `v1.0.0` 属实验范围，计划自包含这些变更的后续版本起纳入稳定兼容承诺。
 
-- **实验性流式接口。** `Stream`、`Replayable`、`Multipart`、`Download`、`DownloadFile`、`OpenSSE` 和 `ReceiveSSE`。配置中的 `stream_timeout`、`stream_idle_timeout`、`max_stream_body_bytes`、`max_download_body_bytes`、`max_multipart_parts` 和 `max_multipart_metadata_bytes` 也属于实验范围。
-- **实验性扩展接口。** 自定义 Transport、`RoundTripper` 和 `UnsafeHTTPClient` 原生访问、认证和签名扩展、Cookie Jar、请求钩子、观察者、自定义解码器和 `toolkit/httpclient/resilience`。Forge 的 `WithClientOptions`、`WithCredentialBinding` 和 TOML `credential_binding` 同属实验范围。
+- **流式接口。** `Stream`、`Replayable`、`Multipart`、`Download`、`DownloadFile`、`OpenSSE` 和 `ReceiveSSE`，以及配置中的 `stream_timeout`、`stream_idle_timeout`、`max_stream_body_bytes`、`max_download_body_bytes`、`max_multipart_parts` 和 `max_multipart_metadata_bytes`。
+- **扩展接口。** 自定义 Transport、`RoundTripper` 和 `UnsafeHTTPClient` 原生访问、认证与签名、Cookie Jar、请求钩子、观察者、自定义解码器和 `toolkit/httpclient/resilience`。Forge 的 `WithClientOptions`、`WithCredentialBinding` 和 TOML `credential_binding` 也纳入兼容范围。
 
-实验接口或配置变更将在版本说明中列出，包含受影响的调用方式和迁移步骤。 [版本和兼容性](../OPERATIONS.md#版本和兼容性)
+以上范围按已公开的行为、调用方约束和平台支持承诺兼容。 [版本和兼容性](../OPERATIONS.md#版本和兼容性)
 
 ## 请求类型和响应所有权
 
@@ -97,9 +97,11 @@ func Load(ctx context.Context, app *forge.App, id string) (Item, error) {
 | `Multipart` | 搭配 `WithBody` 构造 multipart。`FilePart.Open` 每次请求尝试打开文件，适合可回放源。`FilePart.Reader` 为单次读取 |
 | `Download` | 校验最终 HTTP `200` 后流式写入业务提供的 `io.Writer` |
 | `DownloadFile` | 写同目录临时文件，检查完成后原子发布。默认不覆盖。`Replace` 在 Unix 使用原子替换 |
-| `OpenSSE`、`ReceiveSSE` | `OpenSSE` 返回由调用方关闭的流，同一流由一个 goroutine 调用 `Next`。`ReceiveSSE` 使用回调接收事件，可显式启用有限重连 |
+| `OpenSSE`、`ReceiveSSE` | `OpenSSE` 返回由调用方关闭的流，同一流由一个 goroutine 调用 `Next`，首次返回错误后该流保持终止。`ReceiveSSE` 使用回调接收事件，可显式启用有限重连 |
 
 普通 `JSON`、`Form`、`Text` 和 `Bytes` 正文可重放。`Reader` 为一次性流，`Replayable` 通过工厂提供每次尝试的新 Reader。上传、下载和 SSE 都应传入可取消的 Context。SSE 用 `DefaultSSEOptions` 开始，支持行/事件上限、心跳超时、重连次数和退避。HTTP `204` 表示上游停止订阅。下游是否补发断线期间的事件取决于服务端协议。
+
+文件工厂应响应 Context 取消，`io.ReadCloser.Close` 应能解除阻塞中的读取。Multipart 上传在内部 goroutine 调用文件工厂和进度回调，回调通过返回错误中止上传。上游提前送达最终响应时，客户端取消仍在进行的 Multipart 上传，业务按返回状态和响应正文判断结果。HTTP 观察者也可能由内部回调调用，业务回调应遵守 GoDoc 中的并发和错误契约。
 
 ## 超时、重试和访问目标
 

@@ -34,19 +34,20 @@
 ## 版本和兼容性
 
 - 以根 Go Module 为单位发布 SemVer 标签。`v0.x` 阶段使用者应固定版本，所有有意的破坏性变更都要在发布说明中列出迁移步骤。
-- 从 `v1.0.0` 起，下表中稳定范围内的 Go API 与对应配置契约受兼容性承诺保护。Go API 以使用指南和 GoDoc 公开支持的行为为准，TOML 契约包含文档列出的字段、类型、默认值、含义和覆盖顺序。
+- 稳定范围内的 Go API 与对应配置契约自表中所列版本起受兼容性承诺保护。Go API 以使用指南和 GoDoc 公开支持的行为为准，TOML 契约包含文档列出的字段、类型、默认值、含义和覆盖顺序。
 - 稳定版本用补丁号发布兼容修复，用次版本号发布兼容功能和弃用项。弃用的 Go API 在 GoDoc 中标记 `Deprecated:`，TOML 字段在配置参考中标记并注明迁移方式。移除稳定 API 或破坏配置兼容时升级主版本，并按 Go Modules 规则调整模块路径。
 - 每个标签附发布说明，记录新增、修复、弃用、破坏性变更和实验范围变化。注明受影响的 Go API 或 TOML 字段、迁移步骤、最低 Go 版本和影响使用者的依赖变更。开发和发布构建使用 `1.26.11`，CI 另用 `1.26.0` 验证最低版本。
 
-首个稳定版优先稳定 Forge 生命周期、配置、日志、Gin 和数据库接入路径。稳定版发布前适用上面的 `v0.x` 规则。
+`v1.0.0` 的基准为标签所指向的提交 `33ffc55`。`Unreleased` 行将在包含相应变更的版本发布时生效，具体版本号以 [更新日志](../CHANGELOG.md) 为准。
 
-| 范围 | 包与配置 |
-|---|---|
-| 稳定核心 | `forge` 的 App 装配、模块、健康探针和生命周期。`forge/modules` 下的 `gin`、`gin/gintest`、`logger`、`database`、`gorm`、`gorm/mysql`，以及 `toolkit` 下的 `config`、`logger`、`logcontext`、`database`、`database/mysql` 的已公开支持接口。 |
-| 稳定的可选路径 | `forge/modules/redis`、`toolkit/redis`、`toolkit/collection` 的现有公开接口。出站 HTTP 仅承诺 `forge/modules/httpclient` 的命名客户端装配与生命周期，以及 `toolkit/httpclient` 中的普通请求、JSON／字节／文本响应、客户端生命周期和现有重试与目标校验规则。 |
-| 稳定配置 | `app.toml` 和上述模块文档列出的稳定 TOML 字段，包括普通 HTTP 命名服务的发现和合并顺序。 |
-| 实验范围 · 开发期 | `forge/dev` 的配置监听接口，`forge.App.RegisterConfigWatcher`、`forge.App.ReloadConfig`、`forge.ConfigWatchStarter` 和 `app.config_watch`。 |
-| 实验范围 · 出站 HTTP | `Stream`、`Replayable`、`Multipart`、下载和 SSE，以及相应的选项和 TOML 字段。自定义 Transport、原生逃生接口、认证与签名扩展、钩子和观测接口、`WithClientOptions`、`WithCredentialBinding`、`credential_binding` 和 `toolkit/httpclient/resilience` 也适用实验范围。参见 [HTTP Client 接口范围](guides/httpclient.md#接口稳定性)。 |
+| 生效版本 | 范围 | 包与配置 |
+|---|---|---|
+| `v1.0.0` | 稳定核心 | `forge` 的 App 装配、模块、健康探针和生命周期。`forge/modules` 下的 `gin`、`gin/gintest`、`logger`、`database`、`gorm`、`gorm/mysql`，以及 `toolkit` 下的 `config`、`logger`、`logcontext`、`database`、`database/mysql` 的已公开支持接口。 |
+| `v1.0.0` | 稳定的可选路径 | 默认 Redis 模块、Toolkit Redis 的现有接口、`toolkit/collection`，以及 `forge/modules/httpclient` 的普通命名客户端装配与生命周期、Toolkit HTTP 的普通请求、JSON／字节／文本响应、客户端生命周期、重试与目标校验。 |
+| `v1.0.0` | 稳定配置 | `app.toml` 和上述稳定接口对应的 TOML 字段，包括普通 HTTP 命名服务的发现和合并顺序。 |
+| `Unreleased` | Redis | `forge/modules/redis` 的 `NewNamed`、`GetNamed` 与具名配置及覆盖规则，`toolkit/redis` 的 `CloseContext`。 |
+| `Unreleased` | 开发期接口 | `forge/dev` 的配置监听，`forge.App.RegisterConfigWatcher`、`forge.App.ReloadConfig`、`forge.ConfigWatchStarter` 和 `app.config_watch` 在 `v1.0.0` 属实验范围。监听与重载继续由开发环境的 `dev` 构建提供。 |
+| `Unreleased` | 高级出站 HTTP 接口 | 流式文件传输、SSE、传输扩展、原生访问、凭据绑定、请求管线扩展、`toolkit/httpclient/resilience` 和相关配置在 `v1.0.0` 属实验范围。具体接口见 [HTTP Client 使用指南](guides/httpclient.md#接口稳定性)。 |
 
 稳定范围由本项目拥有的 API 和行为组成。底层 Gin、GORM、Redis、Zap 和 Go 标准库的原生 API 按各自的兼容规则演进。`internal` 包和示例程序由项目维护，可随实现和示例更新。
 

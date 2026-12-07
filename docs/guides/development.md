@@ -4,7 +4,7 @@
 
 源码变更由外部进程重新编译并重启。配置变更由 dev 构建的 `forge/dev` 监听并尝试热应用。仓库的 Web 模板把两种入口都配置好了。
 
-实验范围包括 `forge/dev` 的配置监听接口、`app.config_watch`、`App.RegisterConfigWatcher`、`App.ReloadConfig` 和 `forge.ConfigWatchStarter`。升级时请查阅发布说明。[版本和兼容性](../OPERATIONS.md#版本和兼容性)
+`forge/dev` 的配置监听接口、`app.config_watch`、`App.RegisterConfigWatcher`、`App.ReloadConfig` 和 `forge.ConfigWatchStarter` 在 `v1.0.0` 属实验范围，计划自包含这些变更的后续版本起纳入稳定兼容承诺。监听和重载由带 `dev` 标签的开发构建提供。[版本和兼容性](../OPERATIONS.md#版本和兼容性)
 
 ## 启动开发示例
 

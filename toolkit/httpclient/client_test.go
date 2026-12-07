@@ -49,7 +49,11 @@ func tlsConfigFor(server *httptest.Server) Config {
 
 func TestManagedJSONPreparesNativeRequests(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer r.Body.Close()
+		defer func() {
+			if err := r.Body.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
 		b, err := io.ReadAll(r.Body)
 		if err != nil || string(b) != `{"ok":true}` || r.Method != http.MethodPatch || r.URL.EscapedPath() != "/v1/items/a%20b" ||
 			!reflect.DeepEqual(r.URL.Query()["id"], []string{"2", "3"}) || !reflect.DeepEqual(r.Header.Values("X-Source"), []string{"test", "test2"}) {

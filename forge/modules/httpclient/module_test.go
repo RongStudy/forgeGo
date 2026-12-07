@@ -208,7 +208,7 @@ func TestModuleRejectsConfigAndDoesNotPublishPartialRegistry(t *testing.T) {
 	}
 	_, preflightErr := forge.Preflight(t.Context(), nil, forge.WithConfigDir(root), forge.WithEnvironment(config.Test), forge.WithModules(New()))
 	var detail *config.Error
-	if !errors.As(preflightErr, &detail) || detail.Kind != config.ErrValidation || detail.Path != "httpclient.services.zz.credential_binding" || detail.Source != filepath.Join(root, "base/services/zz.toml") {
+	if !errors.As(preflightErr, &detail) || !errors.Is(detail.Kind, config.ErrValidation) || detail.Path != "httpclient.services.zz.credential_binding" || detail.Source != filepath.Join(root, "base/services/zz.toml") {
 		t.Fatalf("expected source-aware preflight error, got %v", preflightErr)
 	}
 	if e = app.Start(t.Context()); e == nil || !strings.Contains(e.Error(), "zz.toml") || !strings.Contains(e.Error(), "credential_binding") {

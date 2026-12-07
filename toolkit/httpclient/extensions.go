@@ -154,7 +154,8 @@ type Observation struct {
 	Bytes                 int64
 }
 
-// Observer receives call events; it must be safe under concurrent calls.
+// Observer receives call events, including completion on internal cancellation
+// goroutines. It must be safe under concurrent calls and must return without panicking.
 type Observer func(context.Context, Observation)
 
 // LoggingConfig controls metadata and opt-in allowlisted JSON log fields.

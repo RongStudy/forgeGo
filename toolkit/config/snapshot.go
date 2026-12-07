@@ -74,8 +74,8 @@ func copySnapshot(s *Snapshot) *Snapshot {
 	if s == nil {
 		return nil
 	}
-	copy := *s
-	return &copy
+	snapshot := *s
+	return &snapshot
 }
 
 // Environment returns the explicitly selected environment.
@@ -130,15 +130,13 @@ func (s *Snapshot) Decode(name string, dst any) error {
 	if path := unknownField(table, typ, name); path != "" {
 		return failure(ErrUnknownField, s.Source(path), path, nil)
 	}
-	copy := reflect.New(typ)
-	if err := decodeTable(table, copy.Interface()); err != nil {
+	decoded := reflect.New(typ)
+	if err := decodeTable(table, decoded.Interface()); err != nil {
 		safe := decodeFailure(table, typ, name, s.Source(name), err)
-		if detail, ok := safe.(*Error); ok {
-			detail.Source = s.Source(detail.Path)
-		}
+		safe.Source = s.Source(safe.Path)
 		return safe
 	}
-	value.Elem().Set(copy.Elem())
+	value.Elem().Set(decoded.Elem())
 	return nil
 }
 

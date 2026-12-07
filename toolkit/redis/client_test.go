@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/RongStudy/forgeGo/toolkit/redis"
 	mini "github.com/alicebob/miniredis/v2"
+	native "github.com/redis/go-redis/v9"
 )
 
 func enabled(addr string) redis.Config {
@@ -57,9 +60,10 @@ func TestDisabledValidationAndAuthFailure(t *testing.T) {
 	server.RequireAuth("correct")
 	c := enabled(server.Addr())
 	c.Password = "hidden-password"
+	c.MinIdleConns = 1
 	c.MaxRetries = 0
-	if _, e := redis.Open(context.Background(), c); e == nil || strings.Contains(e.Error(), "hidden-password") {
-		t.Fatal("unsafe auth failure")
+	if client, err := redis.Open(t.Context(), c); client != nil || !native.HasErrorPrefix(err, "WRONGPASS") || strings.Contains(err.Error(), "hidden-password") {
+		t.Fatalf("expected redacted authentication failure, got %v", err)
 	}
 	for _, format := range []string{"%v", "%+v", "%#v"} {
 		if strings.Contains(fmt.Sprintf(format, c), "hidden-password") {
@@ -89,6 +93,18 @@ func TestDisabledValidationAndAuthFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestPoolSizeMustFitNativePool(t *testing.T) {
+	if strconv.IntSize == 32 {
+		t.Skip("int cannot exceed the native pool limit on 32-bit builds")
+	}
+	c := enabled("127.0.0.1:6379")
+	c.PoolSize = math.MaxInt32
+	c.PoolSize++
+	if client, err := redis.Open(t.Context(), c); client != nil || err == nil || !strings.Contains(err.Error(), "pool_size") {
+		t.Fatalf("expected pool_size validation error, got %v", err)
+	}
+}
 func TestCanceledAndLazyPing(t *testing.T) {
 	server := mini.RunT(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -102,7 +118,11 @@ func TestCanceledAndLazyPing(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer client.Close()
+	defer func() {
+		if err := client.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	if server.TotalConnectionCount() != 0 {
 		t.Fatal("lazy client connected on construction")
 	}
@@ -120,7 +140,11 @@ func TestRedisIntegration(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer client.Close()
+	defer func() {
+		if err := client.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	if e := client.Ping(context.Background()); e != nil {
 		t.Fatal(e)
 	}

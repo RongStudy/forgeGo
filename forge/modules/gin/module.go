@@ -138,7 +138,7 @@ func (m *Module) Init(ctx context.Context, a *forge.App) (result error) {
 	// programming errors into a startup error without echoing unsafe values.
 	defer func() {
 		if recover() != nil {
-			result = errors.New("Gin route or middleware setup failed")
+			result = errors.New("gin route or middleware setup failed")
 		}
 	}()
 	if err := ctx.Err(); err != nil {

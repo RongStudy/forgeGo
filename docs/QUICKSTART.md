@@ -61,7 +61,7 @@ GORM 请求使用 `db.WithContext(c.Request.Context())`，纯 SQL 用 `QueryCont
 - 禁用 Gin 的自动尾斜杠重定向：未匹配路径走正常中间件，需要重定向时请显式注册路由。
 - 使用 `WithMiddleware` 自定义顺序或替换链。由 Forge 托管监听时，`WithShutdownHook` 可处理 WebSocket 等被劫持连接。使用 `WithoutListener()` 自行托管时，调用方先排空外部 Server 并清理升级连接，再调用 `app.Shutdown()`。 [Gin 关停顺序](guides/gin.md#健康探针和关停)
 - Gin Mode 是上游进程全局设置。配置值非空时必须与进程设置匹配；Forge 不会在每个 App 修改全局模式。
-- 实验性的开发 watcher 通过 `dev.Enable(app, opts)` 在 `Start` 前注册，由 App 持有并关闭。默认监听初始配置文件所在目录。用 `Files`、`Dirs`、`Recursive`、`Debounce` 控制范围。 [开发与配置热加载](guides/development.md)
+- 开发期的配置 watcher 通过 `dev.Enable(app, opts)` 在 `Start` 前注册，由 App 持有并关闭。默认监听初始配置文件所在目录。用 `Files`、`Dirs`、`Recursive`、`Debounce` 控制范围。 [开发与配置热加载](guides/development.md)
 - 默认只允许 logger minimum level 热更新；明确注册为动态的业务 Section 可通过新快照读取。
   模块可以实现 `config.ReloadParticipant`。地址、数据库凭据、输出文件和模块启停需要重启。
 - 不将数据库原始错误、请求内容、配置真实值或 panic 堆栈返回客户端。

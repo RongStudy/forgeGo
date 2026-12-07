@@ -1,5 +1,4 @@
 // Package resilience provides opt-in, process-local HTTP admission and circuit breakers.
-// The resilience API is experimental.
 package resilience
 
 import (
@@ -15,17 +14,24 @@ import (
 	client "github.com/RongStudy/forgeGo/toolkit/httpclient"
 )
 
+// ErrAdmissionRejected indicates that a gate could not admit an attempt.
 var ErrAdmissionRejected = errors.New("httpclient resilience: admission rejected")
 
+// Gate admits one HTTP attempt. A non-nil release function from a successful
+// acquisition releases its permit and must be called by the caller.
 type Gate interface {
 	Acquire(context.Context, client.AttemptInfo) (release func(), err error)
 }
+
+// GateFunc adapts a function to Gate.
 type GateFunc func(context.Context, client.AttemptInfo) (release func(), err error)
 
+// Acquire delegates admission to f.
 func (f GateFunc) Acquire(ctx context.Context, info client.AttemptInfo) (func(), error) {
 	return f(ctx, info)
 }
 
+// GateScope determines which attempts share admission limits.
 type GateScope string
 
 const (
@@ -34,12 +40,15 @@ const (
 	ScopeOrigin   GateScope = "origin"
 )
 
+// TokenBucketConfig configures rate, burst and bounded waiting for a gate.
 type TokenBucketConfig struct {
 	Rate                       float64
 	Burst, MaxWaiters, MaxKeys int
 	WaitLimit, IdleTTL         time.Duration
 	Scope                      GateScope
 }
+
+// ConcurrencyConfig configures in-flight and bounded waiting limits for a gate.
 type ConcurrencyConfig struct {
 	Limit, MaxWaiters, MaxKeys int
 	WaitLimit, IdleTTL         time.Duration
@@ -65,12 +74,15 @@ type pool struct {
 	changed           chan struct{}
 }
 
+// NewTokenBucket creates a concurrency-safe rate gate with Rate tokens per second.
 func NewTokenBucket(cfg TokenBucketConfig) (Gate, error) {
 	if cfg.Rate <= 0 || math.IsNaN(cfg.Rate) || math.IsInf(cfg.Rate, 0) {
 		return nil, errors.New("httpclient resilience: invalid rate")
 	}
 	return newGate(gateConfig{cfg.Burst, cfg.MaxWaiters, cfg.MaxKeys, cfg.WaitLimit, cfg.IdleTTL, cfg.Scope, cfg.Rate})
 }
+
+// NewConcurrencyGate creates a gate that limits concurrent attempts.
 func NewConcurrencyGate(cfg ConcurrencyConfig) (Gate, error) {
 	return newGate(gateConfig{cfg.Limit, cfg.MaxWaiters, cfg.MaxKeys, cfg.WaitLimit, cfg.IdleTTL, cfg.Scope, 0})
 }

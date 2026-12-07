@@ -25,7 +25,7 @@ func (c *connector) Driver() driver.Driver                        { return testD
 
 type testDriver struct{ c *connector }
 
-func (d testDriver) Open(string) (driver.Conn, error) { return conn{d.c}, nil }
+func (d testDriver) Open(string) (driver.Conn, error) { return conn(d), nil }
 
 type conn struct{ c *connector }
 
@@ -65,7 +65,11 @@ func TestPoolPingAndClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	pool, err := db.SQLDB()
 	if err != nil || pool.Stats().MaxOpenConnections != c.MaxOpenConns || spy.pings.Load() != 1 {
 		t.Fatal("native pool limits or startup Ping missing", err)
@@ -243,7 +247,7 @@ func TestOpenAndPingUseBoundedContexts(t *testing.T) {
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-time.After(time.Second):
-				return errors.New("Ping was not bounded")
+				return errors.New("ping was not bounded")
 			}
 		}}
 		db, err := Open(t.Context(), c, func(context.Context, Config) (*sql.DB, error) {
@@ -252,7 +256,11 @@ func TestOpenAndPingUseBoundedContexts(t *testing.T) {
 		if err != nil || spy.pings.Load() != 0 {
 			t.Fatal("unexpected startup Ping", err)
 		}
-		defer db.Close()
+		defer func() {
+			if err := db.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
 		if err := db.Ping(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatal(err)
 		}

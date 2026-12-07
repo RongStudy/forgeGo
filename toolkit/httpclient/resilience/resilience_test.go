@@ -17,6 +17,15 @@ type stub func(*http.Request) (*http.Response, error)
 
 func (f stub) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func shutdownClient(t *testing.T, c *hc.Client) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 2*time.Second)
+	defer cancel()
+	if err := c.Shutdown(ctx); err != nil {
+		t.Errorf("shutdown client: %v", err)
+	}
+}
+
 func TestGateCountsResponseLifetimes(t *testing.T) {
 	g, e := NewConcurrencyGate(ConcurrencyConfig{Limit: 1})
 	if e != nil {
@@ -28,7 +37,7 @@ func TestGateCountsResponseLifetimes(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer c.Shutdown(context.Background())
+	defer shutdownClient(t, c)
 	request := func() *http.Request {
 		r, e := c.NewRequest(t.Context(), "GET", "https://fixture.test")
 		if e != nil {
@@ -40,7 +49,11 @@ func TestGateCountsResponseLifetimes(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer res.Body.Close()
+	defer func() {
+		if err := res.Body.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	if _, e := c.Stream(request()); !errors.Is(e, ErrAdmissionRejected) {
 		t.Fatalf("gate released at headers: %v", e)
 	}
@@ -160,6 +173,41 @@ func TestBreakerReleasesHalfOpenSlotOnPanic(t *testing.T) {
 	}
 }
 
+func TestBreakerReleasesProbeWhenTransitionCallbackPanics(t *testing.T) {
+	b, err := NewBreaker(BreakerConfig{ConsecutiveFailures: 1, OpenFor: time.Minute, OnChange: func(_, to BreakerState) {
+		if to == BreakerHalfOpen {
+			panic("transition callback")
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation, err := b.start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.complete(generation, true, false)
+	b.mu.Lock()
+	b.since = time.Now().Add(-b.cfg.OpenFor)
+	b.mu.Unlock()
+	func() {
+		defer func() {
+			if got := recover(); got != "transition callback" {
+				t.Fatalf("callback panic = %v", got)
+			}
+		}()
+		_, _ = b.start()
+	}()
+	generation, err = b.start()
+	if err != nil {
+		t.Fatalf("transition callback leaked the only half-open slot: %v", err)
+	}
+	b.complete(generation, false, false)
+	if state := b.State(); state != BreakerClosed {
+		t.Fatalf("state = %s", state)
+	}
+}
+
 func TestBreakerSeparatesDownstreamTimeoutFromLocalCancellation(t *testing.T) {
 	for _, tt := range []struct {
 		name           string
@@ -202,7 +250,7 @@ func TestBreakerSeparatesDownstreamTimeoutFromLocalCancellation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer c.Shutdown(context.Background())
+			defer shutdownClient(t, c)
 			r, err := c.NewRequest(ctx, http.MethodGet, "https://fixture.test")
 			if err != nil {
 				t.Fatal(err)
@@ -256,7 +304,7 @@ func TestBreakerSamplesToolkitAttemptsThroughHeaders(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer client.Shutdown(context.Background())
+			defer shutdownClient(t, client)
 			req, err := client.NewRequest(t.Context(), http.MethodGet, "https://fixture.test")
 			if err != nil {
 				t.Fatal(err)
@@ -283,7 +331,7 @@ func TestGateReleasesPermitWhenBeforeAttemptPanics(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer c.Shutdown(context.Background())
+	defer shutdownClient(t, c)
 	request := func() *http.Request {
 		r, e := c.NewRequest(t.Context(), "GET", "https://fixture.test")
 		if e != nil {

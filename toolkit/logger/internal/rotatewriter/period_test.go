@@ -27,7 +27,7 @@ func TestCalendarBoundaries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer w.Close()
+			defer checkClose(t, w)
 			writeRecord(t, w, "first\n")
 			now = now.Add(time.Second)
 			writeRecord(t, w, "same period\n")
@@ -52,7 +52,7 @@ func TestCalendarCompressionRetentionAndSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer w.Close()
+	defer checkClose(t, w)
 	for _, name := range []string{"app-2026112001.log", "app-2026112710.log", "app-2026112710.log.note", "app-2026113110.log", "app-2026112717.log"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("original"), 0600); err != nil {
 			t.Fatal(err)
@@ -92,7 +92,7 @@ func TestCalendarOpenFailureRecoveryAndOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer w.Close()
+	defer checkClose(t, w)
 	if _, err := newWriter(cfg, clock); !errors.Is(err, ErrOwned) {
 		t.Fatal("second owner of calendar series", err)
 	}
@@ -120,7 +120,7 @@ func TestCalendarOpenFailureRecoveryAndOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer restarted.Close()
+	defer checkClose(t, restarted)
 	writeRecord(t, restarted, "restart\n")
 	assertRecord(t, next, "existing\nnew period\nrestart\n")
 }
@@ -181,7 +181,7 @@ func TestCalendarRetentionDoesNotCountAnotherWritersActiveFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer w.Close()
+			defer checkClose(t, w)
 			writeRecord(t, w, "current\n")
 			assertRecord(t, active, "other\n")
 			assertRecord(t, archive, "archive\n")
@@ -203,7 +203,7 @@ func TestCalendarRetainsNewestLogAcrossRepeatedHour(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer w.Close()
+	defer checkClose(t, w)
 	writeRecord(t, w, "early")
 	now = now.Add(time.Hour) // Second 01:30. The first record becomes a shard.
 	writeRecord(t, w, "later")
@@ -261,14 +261,14 @@ func assertRecord(t *testing.T, path, want string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer checkClose(t, f)
 	var reader io.Reader = f
 	if filepath.Ext(path) == ".gz" {
 		gz, err := gzip.NewReader(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer gz.Close()
+		defer checkClose(t, gz)
 		reader = gz
 	}
 	data, err := io.ReadAll(reader)

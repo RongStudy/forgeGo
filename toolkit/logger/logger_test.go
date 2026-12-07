@@ -19,17 +19,17 @@ import (
 
 func TestFullThresholdMatrix(t *testing.T) {
 	levels := []logger.Level{logger.DebugLevel, logger.TraceLevel, logger.InfoLevel, logger.WarnLevel, logger.ErrorLevel, logger.DPanicLevel, logger.PanicLevel, logger.FatalLevel}
-	for index, min := range levels {
-		t.Run(min.String(), func(t *testing.T) {
+	for index, threshold := range levels {
+		t.Run(threshold.String(), func(t *testing.T) {
 			var b bytes.Buffer
 			c := logger.DefaultConfig()
-			c.MinLevel = strings.ToLower(min.String())
+			c.MinLevel = strings.ToLower(threshold.String())
 			c.StacktraceLevel = "none"
 			l, e := logger.New(c, logger.WithOutput(&b, nil))
 			if e != nil {
 				t.Fatal(e)
 			}
-			defer l.Close()
+			defer checkClose(t, l)
 			methods := []func(string, ...logger.Field){l.Debug, l.Trace, l.Info, l.Warn, l.Error, l.DPanic, l.Panic, l.Fatal}
 			for i, event := range levels {
 				methods[i](event.String())
@@ -59,7 +59,7 @@ func TestNativeDebugAndContextTraceUseCorrectThreshold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	defer checkClose(t, l)
 	l.Raw().Debug("native debug")
 	ctx := logger.WithIDs(t.Context(), "req", "trace", "span")
 	l.TraceContext(ctx, "context trace", zap.String("password", "hidden"))
@@ -93,7 +93,7 @@ func TestNativeHooksAndTrace(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer l.Close()
+	defer checkClose(t, l)
 	l.Trace("trace")
 	l.Raw().DPanic("native dpanic")
 	l.Raw().Panic("native panic")
@@ -111,7 +111,7 @@ func TestNativeAndWrappedCallerStackAndNamespaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	defer checkClose(t, l)
 	child := l.Named("child").With(zap.Namespace("details"), zap.Int("static", 1))
 	child.Raw().Error("raw", zap.Namespace("nested"), zap.Int("count", 3), zap.String("token", "raw-secret"))
 	child.Error("wrapped", zap.Int("count", 4))
@@ -157,7 +157,7 @@ func TestFieldsContextRedactionAndLazy(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer l.Close()
+	defer checkClose(t, l)
 	called := false
 	l.Lazy(logger.TraceLevel, "discard", func() []logger.Field { called = true; return nil })
 	if called {
@@ -186,7 +186,7 @@ func TestTimeFieldsFollowConfiguredLayoutAndTimezone(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer l.Close()
+	defer checkClose(t, l)
 	at := time.Date(2026, 11, 27, 0, 30, 0, 0, time.UTC)
 	l.Info("event", zap.Time("at", at), zap.Any("any", at), zap.Duration("took", 1500*time.Millisecond))
 	var rec map[string]any
@@ -214,7 +214,7 @@ func TestTimeArraysFollowConfiguredLayoutAndTimezone(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer l.Close()
+	defer checkClose(t, l)
 	at := time.Date(2026, 11, 27, 0, 30, 0, 0, time.UTC)
 	l.Info("event",
 		zap.Time("scalar", at),
@@ -256,7 +256,7 @@ func TestCyclicFieldsAreSafelyRedacted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	defer checkClose(t, l)
 	shared := map[string]any{"visible": "value"}
 	m := map[string]any{"token": "log-secret", "first": shared, "second": shared}
 	s := make([]any, 1)
@@ -273,6 +273,13 @@ func TestCyclicFieldsAreSafelyRedacted(t *testing.T) {
 		t.Fatal(b.String())
 	}
 }
+func checkClose(t *testing.T, l *logger.Logger) {
+	t.Helper()
+	if err := l.Close(); err != nil {
+		t.Errorf("close logger: %v", err)
+	}
+}
+
 func TestOutputsCloseAndDisabled(t *testing.T) {
 	for _, out := range []string{"stdout", "stderr", "file", "both"} {
 		t.Run(out, func(t *testing.T) {

@@ -101,7 +101,7 @@ func (l *Loader) Load(ctx context.Context, opts LoadOptions) (*Snapshot, error) 
 	if err != nil {
 		return nil, failure(ErrSource, root, "", err)
 	}
-	defer sourceRoot.Close()
+	defer func() { _ = sourceRoot.Close() }() // Read-only directory handle.
 	s := &Snapshot{
 		environment: opts.Environment,
 		data:        make(map[string]any, len(l.schemas)),
@@ -174,7 +174,7 @@ func (l *Loader) Load(ctx context.Context, opts LoadOptions) (*Snapshot, error) 
 	return s, nil
 }
 
-func (l *Loader) readDir(ctx context.Context, s *Snapshot, root *os.Root, name string) error {
+func (l *Loader) readDir(ctx context.Context, s *Snapshot, root *os.Root, name string) (result error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -193,7 +193,11 @@ func (l *Loader) readDir(ctx context.Context, s *Snapshot, root *os.Root, name s
 	if err != nil {
 		return failure(ErrSource, dir, "", err)
 	}
-	defer source.Close()
+	defer func() {
+		if err := source.Close(); err != nil && result == nil {
+			result = failure(ErrSource, dir, "", err)
+		}
+	}()
 	entries, err := fs.ReadDir(source.FS(), ".")
 	if err != nil {
 		return failure(ErrSource, dir, "", err)
@@ -297,7 +301,7 @@ func checkedDir(expected os.FileInfo, open func() (*os.Root, error)) (*os.Root, 
 
 var errSourceChanged = errors.New("configuration source is not a regular, unchanged entry")
 
-func readSourceLimit(root *os.Root, name string, limit int64) ([]byte, error) {
+func readSourceLimit(root *os.Root, name string, limit int64) (content []byte, result error) {
 	before, err := root.Lstat(name)
 	if err != nil {
 		return nil, err
@@ -309,7 +313,11 @@ func readSourceLimit(root *os.Root, name string, limit int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() {
+		if err := f.Close(); err != nil {
+			content, result = nil, errors.Join(result, err)
+		}
+	}()
 	actual, err := f.Stat()
 	if err != nil {
 		return nil, err
@@ -378,7 +386,7 @@ func decodeTable(table map[string]any, dst any) error {
 	return toml.NewDecoder(bytes.NewReader(content)).DisallowUnknownFields().Decode(dst)
 }
 
-func decodeFailure(table map[string]any, typ reflect.Type, section, source string, err error) error {
+func decodeFailure(table map[string]any, typ reflect.Type, section, source string, err error) *Error {
 	var unknown *toml.StrictMissingError
 	if errors.As(err, &unknown) && len(unknown.Errors) > 0 {
 		path := joinPath(section, strings.Join(unknown.Errors[0].Key(), "."))

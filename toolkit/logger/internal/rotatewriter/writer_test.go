@@ -31,6 +31,13 @@ func newTestWriter(t *testing.T, c Config) *Writer {
 	t.Cleanup(func() { _ = w.Close() })
 	return w
 }
+func checkClose(t *testing.T, closer io.Closer) {
+	t.Helper()
+	if err := closer.Close(); err != nil {
+		t.Errorf("close test resource: %v", err)
+	}
+}
+
 func TestRotationRetentionCompression(t *testing.T) {
 	for _, compressed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "plain", true: "gzip"}[compressed], func(t *testing.T) {
@@ -182,7 +189,7 @@ func TestSlowMaintenanceReservesOnlyItsBackup(t *testing.T) {
 				_ = opened.Close()
 			}
 			if !errors.Is(err, ErrOwned) {
-				operations <- fmt.Errorf("open %s returned %v, want ErrOwned", path, err)
+				operations <- fmt.Errorf("open %s should return ErrOwned, got: %w", path, err)
 				return
 			}
 		}
@@ -321,7 +328,7 @@ func TestFileIdentityOwnership(t *testing.T) {
 		if other, err := New(aliasCfg); err != nil {
 			t.Fatal("retained the old identity after rotation", err)
 		} else {
-			defer other.Close()
+			defer checkClose(t, other)
 		}
 		currentAlias := w.cfg.Filename + ".current"
 		if err := os.Link(w.cfg.Filename, currentAlias); err != nil {
@@ -346,7 +353,7 @@ func TestFileIdentityOwnership(t *testing.T) {
 		aliased, statErr := os.Stat(alias.Filename)
 		other, openErr := New(alias)
 		if other != nil {
-			defer other.Close()
+			defer checkClose(t, other)
 		}
 		if statErr == nil && os.SameFile(original, aliased) {
 			if !errors.Is(openErr, ErrOwned) {
@@ -416,7 +423,7 @@ func TestInvalidConfigAndAppendExisting(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer next.Close()
+	defer checkClose(t, next)
 	_, e = next.Write([]byte("5678"))
 	if e != nil {
 		t.Fatal(e)

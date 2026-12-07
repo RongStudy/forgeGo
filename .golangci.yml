@@ -7,14 +7,22 @@ run:
 linters:
   default: none
   enable:
+    - errcheck
+    - errorlint
     - govet
     - ineffassign
+    - predeclared
     - staticcheck
     - unused
   settings:
     staticcheck:
       checks:
         - "SA*"
+        - "S*"
+        - "ST1005"
+        - "ST1008"
+        - "ST1012"
+        - "ST1013"
   exclusions:
     rules:
       # The dev build reads this field. The production stub shares the type.

@@ -16,7 +16,7 @@ Forge 管理应用的配置、模块依赖、启动与关停。Toolkit 各包可
 | 使用 MySQL 的可选适配器 | `forge/modules/gorm/mysql`，`New()` | [数据库模块 · MySQL](database.md#mysql) |
 | 使用单节点 Redis | `forge/modules/redis`，`New`、`Get` | [Redis 模块](redis.md) |
 | 调用下游服务、按名称管理 HTTP Client | `forge/modules/httpclient`，`New`、`Get`、`RegistryFrom` | [出站 HTTP 模块](httpclient.md) |
-| 本地开发配置热加载（实验性） | `forge/dev`，`Enable`、`Watch` | [开发与配置热加载](development.md) |
+| 本地开发配置热加载 | `forge/dev`，`Enable`、`Watch` | [开发与配置热加载](development.md) |
 
 ## Toolkit 独立使用
 
@@ -28,8 +28,8 @@ Forge 管理应用的配置、模块依赖、启动与关停。Toolkit 各包可
 | `toolkit/database` | 标准库 SQL 连接池生命周期 | [数据库模块 · 独立使用](database.md#独立使用) |
 | `toolkit/database/mysql` | MySQL DSN 校验、连接构造 | [数据库模块 · MySQL](database.md#mysql) |
 | `toolkit/redis` | 配置化单节点 Redis 客户端 | [Redis 模块 · 独立使用](redis.md#独立使用) |
-| `toolkit/httpclient` | JSON、请求策略，以及实验性的流、文件传输与 SSE | [出站 HTTP 模块 · 接口稳定性](httpclient.md#接口稳定性) |
-| `toolkit/httpclient/resilience` | 实验性的限速、并发门控和熔断 | [HTTP 限速与熔断](resilience.md) |
+| `toolkit/httpclient` | JSON、请求策略、流、文件传输与 SSE | [出站 HTTP 模块 · 接口稳定性](httpclient.md#接口稳定性) |
+| `toolkit/httpclient/resilience` | 限速、并发门控和熔断 | [HTTP 限速与熔断](resilience.md) |
 | `toolkit/collection` | 泛型切片转换、过滤、分组、索引和去重 | [集合操作](../../toolkit/collection/README.md) |
 
 ## 端到端使用

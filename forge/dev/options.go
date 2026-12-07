@@ -1,7 +1,5 @@
 // Package dev offers opt-in development-only configuration watching. Production
 // builds expose a stub and do not import fsnotify or start background tasks.
-//
-// The watcher API is experimental and may change between minor releases.
 package dev
 
 import (
@@ -15,8 +13,8 @@ import (
 // cannot perform development file watching.
 var ErrDevelopmentFeatureUnavailable = forge.ErrDevelopmentFeatureUnavailable
 
-// WatchOptions describes configuration-only watch targets. Directories are not
-// recursive by default. Debounce defaults to 300ms. An empty target set in
+// WatchOptions describes configuration-only watch targets. Directory targets
+// must exist and are nonrecursive by default. Debounce defaults to 300ms. An empty target set in
 // Enable uses the directories of already loaded configuration files. kqueue
 // platforms additionally reconcile file identity and metadata inside the watcher.
 type WatchOptions struct {

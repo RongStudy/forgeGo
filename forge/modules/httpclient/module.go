@@ -201,13 +201,13 @@ func readMaterial(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	const max = 1 << 20
-	p, err := io.ReadAll(io.LimitReader(f, max+1))
-	if len(p) > max {
-		return nil, errors.New("certificate file exceeds size limit")
+	const limit = 1 << 20
+	p, readErr := io.ReadAll(io.LimitReader(f, limit+1))
+	closeErr := f.Close()
+	if len(p) > limit {
+		return nil, errors.Join(errors.New("certificate file exceeds size limit"), readErr, closeErr)
 	}
-	return p, err
+	return p, errors.Join(readErr, closeErr)
 }
 
 // Preflight validates enabled client plans and their credential bindings

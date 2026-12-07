@@ -160,24 +160,28 @@ func (c *Client) sendAttempt(r *http.Request, a AttemptInfo) (res *http.Response
 	s.sent = true
 	if err != nil {
 		release()
+	} else if res.StatusCode >= http.StatusOK {
+		if body, ok := r.Body.(*requestBody); ok && body.stopUpload != nil {
+			body.stopUpload()
+		}
 	}
-	if context.Cause(s.ctx) == attempt.Deadline && errors.Is(err, context.DeadlineExceeded) {
-		err = errors.Join(err, attempt.DownstreamTimeout)
+	if errors.Is(context.Cause(s.ctx), attempt.ErrDeadline) && errors.Is(err, context.DeadlineExceeded) {
+		err = errors.Join(err, attempt.ErrDownstreamTimeout)
 	}
 	s.res, s.nativeError = res, err != nil
 	return res, err
 }
 
 func (c *Client) checkAttemptHeaders(r *http.Request, o callOptions) error {
-	copy := r.Header.Clone()
+	headers := r.Header.Clone()
 	if o.keyName != "" {
-		v, ok := copy[o.keyName]
+		v, ok := headers[o.keyName]
 		if !ok || len(v) != 1 || v[0] != o.key {
 			return failure("validate headers", KindPolicy, ErrReservedHeader)
 		}
-		delete(copy, o.keyName)
+		delete(headers, o.keyName)
 	}
-	h, err := normalizeHeaders(copy)
+	h, err := normalizeHeaders(headers)
 	if err != nil {
 		return failure("validate headers", KindPolicy, err)
 	}

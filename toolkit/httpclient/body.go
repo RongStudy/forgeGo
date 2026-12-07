@@ -58,12 +58,13 @@ func Replayable(open BodyFactory, contentType string, size int64) Body {
 }
 
 type lazyBody struct {
-	mu      sync.Mutex
-	opener  BodyFactory
-	ctx     context.Context
-	reader  io.ReadCloser
-	closed  bool
-	cleanup func() error
+	mu        sync.Mutex
+	opener    BodyFactory
+	ctx       context.Context
+	reader    io.ReadCloser
+	closed    bool
+	multipart bool
+	cleanup   func() error
 }
 
 func (b *lazyBody) Read(p []byte) (int, error) {
@@ -148,7 +149,7 @@ func (b Body) prepare(ctx context.Context, maxBytes int64) (io.Reader, error) {
 		if b.size > maxBytes {
 			return nil, failure("construct request", KindLimit, ErrRequestTooLarge)
 		}
-		return &lazyBody{opener: b.open, ctx: ctx, cleanup: b.cleanup}, nil
+		return &lazyBody{opener: b.open, ctx: ctx, multipart: b.multipart != nil, cleanup: b.cleanup}, nil
 	case !nilValue(b.reader):
 		return b.reader, nil
 	default:

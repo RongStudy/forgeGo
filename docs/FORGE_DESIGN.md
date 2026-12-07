@@ -427,12 +427,12 @@ Forge 不负责自动迁移业务表。迁移脚本和执行策略由业务项�
 
 职责：
 
-- 读取 `redis.toml`。
+- 默认实例使用 `redis.toml` 的 `[redis]`，可借助 `NewNamed` 为每个业务实例注册独立的 `redis_<name>.toml` 和 `[redis_<name>]`。具名实例不依赖默认实例。
 - disabled 时不创建 Client。
 - enabled 时创建并按配置 Ping。
-- 暴露 `redis.UniversalClient` 或 Toolkit Client。
-- readiness health check 可配置是否将 Redis 视为硬依赖。
-- Stop 时关闭 Client。
+- 通过 `Get` 或 `GetNamed` 暴露 App 所有的原生 `redis.UniversalClient`。
+- 每个启用实例单独参加 readiness，`health_required` 决定该实例是否阻断就绪。实例的配置变更需要重启。
+- 按模块生命周期关闭各自的 Client。启动失败时回滚先前已创建的实例。
 
 ---
 

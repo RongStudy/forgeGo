@@ -229,7 +229,7 @@ func (c *Client) execute(req *http.Request, stream, consume bool, opts []CallOpt
 	ctx, cancel := context.WithCancelCause(req.Context())
 	drop := func() {}
 	if timeout != 0 {
-		ctx, drop = context.WithTimeoutCause(ctx, timeout, attempt.Deadline)
+		ctx, drop = context.WithTimeoutCause(ctx, timeout, attempt.ErrDeadline)
 	}
 	stop := context.AfterFunc(c.life, func() { cancel(ErrClientClosed) })
 	if c.life.Err() != nil {
@@ -301,8 +301,10 @@ func (c *Client) execute(req *http.Request, stream, consume bool, opts []CallOpt
 		}
 		attempt := out.Clone(ctx)
 		attempt.GetBody = nil
+		var body *requestBody
 		if input != nil {
-			attempt.Body = &requestBody{input: input, bounded: boundedReader{r: input, left: c.cfg.Limits.MaxRequestBodyBytes, tooLarge: ErrRequestTooLarge}}
+			body = &requestBody{input: input, bounded: boundedReader{r: input, left: c.cfg.Limits.MaxRequestBodyBytes, tooLarge: ErrRequestTooLarge}}
+			attempt.Body = body
 		}
 		a := AttemptInfo{Number: i, Method: attempt.Method, Origin: origin(attempt.URL)}
 		state := &attemptState{opts: o, base: requestShape(attempt), number: i}
@@ -311,7 +313,13 @@ func (c *Client) execute(req *http.Request, stream, consume bool, opts []CallOpt
 		state.ctx = attempt.Context()
 		if input != nil {
 			if lazy, ok := input.ReadCloser.(*lazyBody); ok {
-				lazy.ctx = attempt.Context()
+				lazy.ctx = state.ctx
+				if lazy.multipart {
+					writeCtx, finishWrite := context.WithCancel(state.ctx)
+					body.writeDone, body.finishWrite = writeCtx.Done(), finishWrite
+					body.uploadCtx, body.stopUpload = context.WithCancel(state.ctx)
+					lazy.ctx = context.WithValue(state.ctx, uploadContextKey{}, body.uploadCtx)
+				}
 			}
 		}
 		c.emit(ctx, ObserveAttemptStart, ResponseMeta{Attempts: i, Method: a.Method, Origin: a.Origin, Route: o.route}, "", 0)
@@ -370,8 +378,8 @@ func (c *Client) execute(req *http.Request, stream, consume bool, opts []CallOpt
 			_ = state.closeResponse(res)
 			res = nil
 		}
-		if input != nil {
-			if closeErr := input.Close(); closeErr != nil {
+		if body != nil {
+			if closeErr := body.Close(); closeErr != nil {
 				return nil, meta, limit, responseFailure("close retry body", KindBodyRead, meta, closeErr)
 			}
 		}
@@ -465,16 +473,35 @@ func responseFailure(op string, kind ErrorKind, m ResponseMeta, cause error) *Er
 }
 
 type requestBody struct {
-	input   io.Closer
-	bounded boundedReader
+	input       io.Closer
+	bounded     boundedReader
+	uploadCtx   context.Context
+	stopUpload  context.CancelFunc
+	writeDone   <-chan struct{}
+	finishWrite context.CancelFunc
 }
 
 func (r *requestBody) Read(p []byte) (int, error) {
 	n, err := r.bounded.Read(p)
-	if err != nil && err != io.EOF {
+	if err == io.EOF { //nolint:errorlint // io.Reader end-of-input is bare EOF; wrapped source errors must propagate.
+		return n, io.EOF
+	}
+	if err != nil {
+		if r.uploadCtx != nil && r.uploadCtx.Err() != nil {
+			// A write error can close an HTTP/1 connection even after final
+			// headers. Wait until the response ends or the transport closes
+			// the request body. This also covers failures during lazy opening.
+			<-r.writeDone
+		}
 		err = failure("read request body", classify(err, KindBodyRead), err)
 	}
 	return n, err
 }
 
-func (r *requestBody) Close() error { return r.input.Close() }
+func (r *requestBody) Close() error {
+	if r.stopUpload != nil {
+		r.finishWrite()
+		defer r.stopUpload()
+	}
+	return r.input.Close()
+}

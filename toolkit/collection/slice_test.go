@@ -140,7 +140,7 @@ func TestMapErrFirstFailureAndErrorChain(t *testing.T) {
 				}
 				return "ok", nil
 			})
-			if out != nil || !errors.Is(err, root) || errors.Unwrap(err) != cause {
+			if out != nil || !errors.Is(err, root) || !errors.Is(errors.Unwrap(err), cause) {
 				t.Fatalf("got %v, %v, want nil slice and preserved error chain", out, err)
 			}
 			if detail, ok := errors.AsType[*parseFailure](err); !ok || detail != cause {

@@ -241,7 +241,7 @@ func (a *App) completeShutdown(ctx context.Context) {
 	}
 	stop, cancel := context.WithTimeout(ctx, a.shutdownTimeout)
 	defer cancel()
-	a.finish(stop, StateStopped)
+	_ = a.finish(stop, StateStopped) // finish publishes stopErr for every Shutdown waiter.
 }
 
 func (a *App) finish(ctx context.Context, terminal State) error {

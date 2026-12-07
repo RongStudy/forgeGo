@@ -67,7 +67,11 @@ func TestStartServesRoutesWithoutBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer occupied.Close()
+	defer func() {
+		if err := occupied.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	var app *forge.App
 	var logs bytes.Buffer
 	t.Run("in process", func(t *testing.T) {

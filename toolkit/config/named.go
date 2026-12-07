@@ -82,7 +82,7 @@ func (l *Loader) scanNamed(ctx context.Context, s *Snapshot, root *os.Root, spec
 	return layers, nil
 }
 
-func scanNamedLayer(ctx context.Context, root *os.Root, layer, path string, spec NamedFiles, services map[string]any, sources map[string]map[string]any) ([]namedPatch, error) {
+func scanNamedLayer(ctx context.Context, root *os.Root, layer, path string, spec NamedFiles, services map[string]any, sources map[string]map[string]any) (patches []namedPatch, result error) {
 	open := func(r *os.Root, name, path string) (*os.Root, error) {
 		info, err := r.Lstat(name)
 		if errors.Is(err, os.ErrNotExist) {
@@ -101,12 +101,20 @@ func scanNamedLayer(ctx context.Context, root *os.Root, layer, path string, spec
 	if parent == nil {
 		return nil, err
 	}
-	defer parent.Close()
+	defer func() {
+		if err := parent.Close(); err != nil && result == nil {
+			patches, result = nil, failure(ErrSource, filepath.Dir(path), spec.Section+"."+spec.Map, err)
+		}
+	}()
 	d, err := open(parent, spec.Directory, path)
 	if d == nil {
 		return nil, err
 	}
-	defer d.Close()
+	defer func() {
+		if err := d.Close(); err != nil && result == nil {
+			patches, result = nil, failure(ErrSource, path, spec.Section+"."+spec.Map, err)
+		}
+	}()
 	entries, err := fs.ReadDir(d.FS(), ".")
 	if err != nil {
 		return nil, failure(ErrSource, path, spec.Section+"."+spec.Map, err)

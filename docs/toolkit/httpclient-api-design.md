@@ -2,7 +2,7 @@
 
 **设计基准。** 2A–2D 的实现范围和验证结果见 [实施说明](httpclient-implementation.md)，使用说明见 [Toolkit HTTP Client](../../toolkit/httpclient/README.md)。底层选型保持不变：Go 标准库 `net/http` + `*http.Transport` 是唯一默认引擎。[研究报告](httpclient-research.md)保留选型、证据与实施路线。
 
-首个稳定版承诺覆盖的接口和实验配置以[HTTP Client 使用指南](../guides/httpclient.md#接口稳定性)为准。
+已发布版本和未发布变更的兼容范围见 [HTTP Client 使用指南](../guides/httpclient.md#接口稳定性)。
 
 ## A. Package 结构
 
@@ -997,7 +997,7 @@ func build(ctx context.Context, root string, paymentToken, aiKey hc.TokenFunc) (
 | Request / Body | 构造 Body 参数不会打开文件。`NewRequest` 成功后调用方拥有请求，未执行时关闭 `req.Body`；构造失败时仍由调用者关传入的一次性 reader。进入任一执行 API 时转移请求体，核心在校验早退（包括已关闭 Client 或非法状态用途）、重试/取消时关接手的体；一旦提交 native，由满足 Go 契约的 `RoundTripper` 关闭，可能异步。核心用一次性收尾防重复关；不重复使用已提交的 request/body。每次重试获新的 body，工厂返回体和 error 时丢弃并关该体；不回放不可重读源。 |
 | Response / writer | 原生 `Do`/`Stream` 成功时由调用方关闭体，EOF 可结束并发布观测，不免除 Close；`(res, err)` 的重定向例外响应已经关闭。高层助手拥有临时体并在所有分支关闭，读限额/超时/取消原链可查；不会关闭外部 `io.Writer` 或为重试回滚任意 writer。文件助手拥有并关闭临时文件，成功才发布；清理失败不得丢弃原先错误。 |
 | Multipart Producer | 每个需要的尝试最多一个 `io.Pipe` writer goroutine；一侧失败、提前响应、网络取消、早退、Close 时关闭 pipe 和已打开源，停止进度；延迟打开避免漏文件。任意阻塞的来源无法由 Go 强制中断，注入的 `ReadCloser` 要能被 Close/ctx 解阻塞。 |
-| SSE Stream | `OpenSSE` 成功后由调用方关，`Next` 单 reader，`Close` 可与待定 `Next` 协作并使其退出；定时器随 body 生命周期清理。`ReceiveSSE` 由调用 goroutine 驱动，自己关闭各次流，无后台重连线程。首次建连失败由常规 HTTP 重试策略处理；成功建立过流后，重连时未收到响应头的临时网络错误消耗同一重连配额并保留游标。用总期限、空闲限制、每连接字节上限、重连次数和延时约束资源。 |
+| SSE Stream | `OpenSSE` 成功后由调用方关闭。`Next` 单 reader，首次错误终止读取，后续调用返回同一错误。`Close` 可与待定 `Next` 协作并使其退出。定时器随 body 生命周期清理。`ReceiveSSE` 由调用 goroutine 驱动并关闭各次流。首次建连失败由常规 HTTP 重试策略处理。成功建立过流后，重连时未收到响应头的临时网络错误消耗同一重连配额并保留游标。用总期限、空闲限制、每连接字节上限、重连次数和延时约束资源。 |
 | CookieJar、回调、原生逃生 | Jar、callback、exporter 均借用，框架不清空/关闭；不同服务不隐式共享。原生逃生的在途请求/响应由调用方起停，与 managed drain 无关；严格公网模式不给逃生能力。 |
 
 ## G. 编码前的冻结与后续验收清单

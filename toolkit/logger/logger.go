@@ -257,24 +257,24 @@ func (l *Logger) Lazy(v Level, m string, fields func() []Field) {
 
 // With derives a logger sharing outputs, level, and close state.
 func (l *Logger) With(fields ...Field) *Logger {
-	copy := *l
-	copy.setRaw(l.raw.With(fields...))
-	return &copy
+	derived := *l
+	derived.setRaw(l.raw.With(fields...))
+	return &derived
 }
 
 // Named derives a named logger sharing ownership with its parent.
 func (l *Logger) Named(name string) *Logger {
-	copy := *l
-	copy.setRaw(l.raw.Named(name))
-	return &copy
+	derived := *l
+	derived.setRaw(l.raw.Named(name))
+	return &derived
 }
 
 // WithCallerSkip derives a logger that skips additional frames when recording
 // callers and stacks. Use it when adapting Logger behind another logging API.
 func (l *Logger) WithCallerSkip(skip int) *Logger {
-	copy := *l
-	copy.setRaw(l.raw.WithOptions(zap.AddCallerSkip(skip)))
-	return &copy
+	derived := *l
+	derived.setRaw(l.raw.WithOptions(zap.AddCallerSkip(skip)))
+	return &derived
 }
 
 // Raw exposes native Zap logging; its fatal and panic hooks are non-terminating.

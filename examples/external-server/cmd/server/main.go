@@ -76,7 +76,7 @@ func serve(stop context.Context, app *forge.App, listener net.Listener, closeUpg
 		appErr := app.Shutdown(shutdownCtx)
 		// Wait returns any recorded failure without blocking on the canceled stop context.
 		serviceErr := app.Wait(stop)
-		if serviceErr == err {
+		if serviceErr == err { //nolint:errorlint // Keep service failures that wrap the stop context error.
 			serviceErr = nil
 		}
 		return errors.Join(err, serviceErr, appErr)
@@ -111,7 +111,7 @@ func serve(stop context.Context, app *forge.App, listener net.Listener, closeUpg
 	}()
 	app.Info(lifetime, "external HTTP listener started", slog.String("addr", listener.Addr().String()))
 	serveErr := app.Wait(stop)
-	if serveErr == stop.Err() {
+	if serveErr == stop.Err() { //nolint:errorlint // Only ignore cancellation returned directly by Wait.
 		serveErr = nil
 	}
 

@@ -4,16 +4,20 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -149,7 +153,7 @@ func TestRetryBackoffContextError(t *testing.T) {
 						t.Errorf("unexpected retry phase: %s", e.Phase)
 						return
 					}
-					if test.want == context.Canceled {
+					if errors.Is(test.want, context.Canceled) {
 						time.AfterFunc(time.Second, cancel)
 					} else {
 						// Consume part of the outer budget after delay planning so
@@ -190,7 +194,7 @@ func TestCookieJarIsPrivateAndBorrowed(t *testing.T) {
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/login" {
 			http.SetCookie(w, &http.Cookie{Name: "session", Value: "fixture", Secure: true})
-			http.Redirect(w, r, "/read", 302)
+			http.Redirect(w, r, "/read", http.StatusFound)
 			return
 		}
 		if k, e := r.Cookie("session"); e == nil {
@@ -340,6 +344,439 @@ func TestSSEReconnectAndStop(t *testing.T) {
 	}
 }
 
+func TestSSEParserErrorEndsStream(t *testing.T) {
+	c := clientFor(t, DefaultConfig(), WithRoundTripper(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}},
+			Body: io.NopCloser(strings.NewReader("data: line over limit\n\ndata: ok\n\n"))}, nil
+	})))
+	req, err := c.NewRequest(t.Context(), http.MethodGet, "https://events.test/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultSSEOptions()
+	cfg.ParserLimits.MaxLineBytes = 10
+	s, err := c.OpenSSE(req, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	_, firstErr := s.Next()
+	if !errors.Is(firstErr, ErrResponseTooLarge) {
+		t.Fatalf("first Next error = %v", firstErr)
+	}
+	if event, err := s.Next(); err != firstErr || event != (Event{}) { //nolint:errorlint // Next guarantees the same error instance.
+		t.Fatalf("terminal Next = %+v, %v", event, err)
+	}
+}
+
+func TestSSEClosesResponseOnCallbackPanic(t *testing.T) {
+	for _, phase := range []string{"parser factory", "event callback"} {
+		t.Run(phase, func(t *testing.T) {
+			var closed atomic.Int32
+			c := clientFor(t, DefaultConfig(), WithRoundTripper(roundTripFunc(func(*http.Request) (*http.Response, error) {
+				body := &closeRecorder{Reader: strings.NewReader("data: hello\n\n"), closed: &closed}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: body}, nil
+			})))
+			req, err := c.NewRequest(t.Context(), http.MethodGet, "https://events.test/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := DefaultSSEOptions()
+			if phase == "parser factory" {
+				cfg.ParserFactory = func(io.Reader, SSEState, SSEParserLimits) (SSEParser, error) { panic(phase) }
+			}
+			func() {
+				defer func() {
+					if got := recover(); got != phase {
+						t.Fatalf("panic = %v, want %s", got, phase)
+					}
+				}()
+				_ = c.ReceiveSSE(req, cfg, func(context.Context, Event) error { panic(phase) })
+			}()
+			if n := closed.Load(); n != 1 {
+				t.Fatalf("response closed %d times", n)
+			}
+		})
+	}
+}
+
+type closeRecorder struct {
+	io.Reader
+	closed *atomic.Int32
+}
+
+func (b *closeRecorder) Close() error {
+	b.closed.Add(1)
+	return nil
+}
+
+func TestMultipartEarlyResponseStopsFactoryAndPreservesBody(t *testing.T) {
+	const response = "upload response"
+	for _, tt := range []struct {
+		name   string
+		size   int64
+		status int
+		http2  bool
+	}{
+		{"rejected chunked", -1, http.StatusRequestEntityTooLarge, false},
+		{"rejected content length", 1024, http.StatusRequestEntityTooLarge, false},
+		{"accepted chunked", -1, http.StatusAccepted, false},
+		{"accepted content length", 1024, http.StatusAccepted, false},
+		{"accepted HTTP/2", -1, http.StatusAccepted, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			started, stopped := make(chan struct{}), make(chan struct{})
+			s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				controller := http.NewResponseController(w)
+				if r.ProtoMajor == 1 {
+					if err := controller.EnableFullDuplex(); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+				select {
+				case <-started:
+				case <-ctx.Done():
+					return
+				}
+				w.Header().Set("Content-Length", strconv.Itoa(len(response)))
+				w.WriteHeader(tt.status)
+				if err := controller.Flush(); err != nil {
+					t.Error(err)
+					return
+				}
+				// Deliver the body only after the factory has stopped.
+				select {
+				case <-stopped:
+				case <-ctx.Done():
+					return
+				}
+				if _, err := io.WriteString(w, response); err != nil {
+					t.Error(err)
+				}
+			}))
+			cfg := DefaultConfig()
+			if tt.http2 {
+				s.EnableHTTP2 = true
+				s.StartTLS()
+				cfg = tlsConfigFor(s)
+			} else {
+				s.Start()
+				cfg.BaseURL = s.URL + "/"
+				cfg.Target.RequireHTTPS = false
+				cfg.Transport.HTTP2 = false
+			}
+			defer s.Close()
+			defer cancel()
+			c := clientFor(t, cfg)
+			req, err := c.NewRequest(ctx, http.MethodPost, "/", WithBody(Multipart(MultipartSpec{Files: []FilePart{{
+				Field: "file", Filename: "file.txt", Size: tt.size,
+				Open: func(ctx context.Context) (io.ReadCloser, error) {
+					close(started)
+					<-ctx.Done()
+					close(stopped)
+					return nil, ctx.Err()
+				},
+			}}})))
+			if err != nil {
+				t.Fatal(err)
+			}
+			text, meta, err := c.DoText(req)
+			if ctx.Err() != nil || meta.StatusCode != tt.status {
+				t.Fatalf("want status %d before timeout, got %d, err %v, context %v", tt.status, meta.StatusCode, err, ctx.Err())
+			}
+			if usedHTTP2 := meta.Protocol == "HTTP/2.0"; usedHTTP2 != tt.http2 {
+				t.Fatalf("unexpected response protocol %q", meta.Protocol)
+			}
+			if tt.status == http.StatusAccepted {
+				if err != nil || text != response {
+					t.Fatalf("accepted response = %q, %v", text, err)
+				}
+				return
+			}
+			status, ok := errors.AsType[*Error](err)
+			if !ok || status.Kind() != KindHTTPStatus {
+				t.Fatalf("rejected response error = %v", err)
+			}
+			if got, truncated := status.Preview(); string(got) != response || truncated || status.Unwrap() != nil {
+				t.Fatalf("status preview = %q, truncated = %v, cause = %v", got, truncated, status.Unwrap())
+			}
+		})
+	}
+}
+
+func TestMultipartFinalResponseBeforeFirstRead(t *testing.T) {
+	const payload = "upload response"
+	for _, tt := range []struct {
+		name   string
+		size   int64
+		status int
+	}{
+		{"accepted chunked", -1, http.StatusAccepted},
+		{"accepted content length", 1, http.StatusAccepted},
+		{"rejected content length", 1, http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			allowUpload, allowResponseBody := make(chan struct{}), make(chan struct{})
+			connClosed := make(chan struct{})
+			markClosed := sync.OnceFunc(func() { close(connClosed) })
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				// Control the wire response so the server does not add Connection: close
+				// when it sends a final status without 100 Continue.
+				conn, rw, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer checkBodyClose(t, conn)
+				if _, err := fmt.Fprintf(rw, "HTTP/1.1 %d %s\r\nContent-Length: %d\r\n\r\n", tt.status, http.StatusText(tt.status), len(payload)); err != nil {
+					t.Error(err)
+					return
+				}
+				if err := rw.Flush(); err != nil {
+					t.Error(err)
+					return
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-allowResponseBody:
+				}
+				if _, err := io.WriteString(rw, payload); err != nil {
+					t.Error(err)
+					return
+				}
+				// The client may have already closed in the negative control.
+				_ = rw.Flush()
+			}))
+			defer s.Close()
+			defer cancel()
+			cfg := DefaultConfig()
+			cfg.BaseURL, cfg.Target.RequireHTTPS, cfg.Transport.HTTP2 = s.URL+"/", false, false
+			c := clientFor(t, cfg, WithDialContext(func(ctx context.Context, network, address string) (net.Conn, error) {
+				conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+				if err != nil {
+					return nil, err
+				}
+				return closeNotifyingConn{Conn: conn, notify: markClosed}, nil
+			}), WithAfterHeaders(func(ctx context.Context, _ AttemptResult) error {
+				close(allowUpload)
+				// Give the request writer a chance to abort the connection
+				// before the server sends the response body.
+				timer := time.NewTimer(100 * time.Millisecond)
+				defer timer.Stop()
+				select {
+				case <-connClosed:
+				case <-timer.C:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				close(allowResponseBody)
+				return nil
+			}))
+			requestCtx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{Wait100Continue: func() {
+				select {
+				case <-allowUpload:
+				case <-ctx.Done():
+				}
+			}})
+			var opened atomic.Bool
+			spec := MultipartSpec{Files: []FilePart{{Field: "file", Filename: "file.txt", Size: tt.size,
+				Open: func(context.Context) (io.ReadCloser, error) {
+					opened.Store(true)
+					return io.NopCloser(strings.NewReader("x")), nil
+				},
+			}}}
+			req, err := c.NewRequest(requestCtx, http.MethodPost, "/", WithBody(Multipart(spec)), WithHeaders(http.Header{"Expect": {"100-continue"}}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			text, meta, err := c.DoText(req)
+			if opened.Load() || meta.StatusCode != tt.status {
+				t.Fatalf("status=%d, want %d, factory opened=%v, error=%v", meta.StatusCode, tt.status, opened.Load(), err)
+			}
+			if tt.status == http.StatusAccepted {
+				if text != payload || err != nil {
+					t.Fatalf("accepted response = %q, %v", text, err)
+				}
+				return
+			}
+			statusErr, ok := errors.AsType[*Error](err)
+			if !ok || statusErr.Kind() != KindHTTPStatus || statusErr.Unwrap() != nil {
+				t.Fatalf("rejected response = %v", err)
+			}
+			if preview, truncated := statusErr.Preview(); string(preview) != payload || truncated {
+				t.Fatalf("rejection preview = %q, truncated=%v", preview, truncated)
+			}
+		})
+	}
+}
+
+type closeNotifyingConn struct {
+	net.Conn
+	notify func()
+}
+
+func (c closeNotifyingConn) Close() error {
+	defer c.notify()
+	return c.Conn.Close()
+}
+
+func TestCompleteMultipartKeepsConnectionReusable(t *testing.T) {
+	const content = "hello"
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			parts, err := r.MultipartReader()
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			part, err := parts.NextPart()
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			got, readErr := io.ReadAll(part)
+			_, endErr := parts.NextPart()
+			if string(got) != content || readErr != nil || !errors.Is(endErr, io.EOF) {
+				t.Errorf("complete upload: contents %q, read error %v, final boundary error %v", got, readErr, endErr)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		}
+		if _, err := io.WriteString(w, "ok"); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer s.Close()
+	for _, size := range []int64{-1, int64(len(content))} {
+		cfg := DefaultConfig()
+		cfg.BaseURL, cfg.Target.RequireHTTPS = s.URL+"/", false
+		c := clientFor(t, cfg)
+		spec := MultipartSpec{Files: []FilePart{{Field: "file", Filename: "file.txt", Size: size, Reader: strings.NewReader(content)}}}
+		req, err := c.NewRequest(t.Context(), http.MethodPost, "/", WithBody(Multipart(spec)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _, err := c.DoText(req); got != "ok" || err != nil {
+			t.Fatalf("upload with size %d = %q, %v", size, got, err)
+		}
+		var reused atomic.Bool
+		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+			reused.Store(info.Reused)
+		}})
+		get, err := c.NewRequest(ctx, http.MethodGet, "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := c.DoText(get); err != nil || !reused.Load() {
+			t.Fatalf("after upload with size %d: reused=%v, err=%v", size, reused.Load(), err)
+		}
+	}
+}
+
+func TestMultipartCallbackEOFIsAnUploadError(t *testing.T) {
+	for _, tt := range []struct {
+		name                 string
+		size                 int64
+		openErr, progressErr error
+	}{
+		{"factory wrapped EOF", -1, fmt.Errorf("incomplete source: %w", io.EOF), nil},
+		{"factory bare EOF", 5, io.EOF, nil},
+		{"progress wrapped EOF", 5, nil, fmt.Errorf("stop upload: %w", io.EOF)},
+		{"progress bare EOF", -1, nil, io.EOF},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := clientFor(t, DefaultConfig(), WithRoundTripper(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				_, readErr := io.Copy(io.Discard, r.Body)
+				if err := errors.Join(readErr, r.Body.Close()); err != nil {
+					return nil, err
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+			})))
+			spec := MultipartSpec{
+				Files: []FilePart{{Field: "file", Filename: "file.txt", Size: tt.size, Open: func(context.Context) (io.ReadCloser, error) {
+					if tt.openErr != nil {
+						return nil, tt.openErr
+					}
+					return io.NopCloser(strings.NewReader("hello")), nil
+				}}},
+				Progress: func(context.Context, Progress) error { return tt.progressErr },
+			}
+			req, err := c.NewRequest(t.Context(), http.MethodPost, "https://fixture.test/", WithBody(Multipart(spec)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantErr := tt.openErr
+			if wantErr == nil {
+				wantErr = tt.progressErr
+			}
+			meta, err := c.DoJSON(req, nil)
+			if !errors.Is(err, wantErr) || meta.StatusCode != 0 {
+				t.Fatalf("status=%d, err=%v, want original callback error %v", meta.StatusCode, err, wantErr)
+			}
+		})
+	}
+}
+
+func TestClosingMultipartCancelsPartFactory(t *testing.T) {
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	body, err := prepareMultipart(MultipartSpec{Files: []FilePart{{
+		Field: "file", Filename: "file.txt", Size: -1,
+		Open: func(ctx context.Context) (io.ReadCloser, error) {
+			close(started)
+			<-ctx.Done()
+			close(canceled)
+			return nil, ctx.Err()
+		},
+	}}}, DefaultConfig().Limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := body.open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := r.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = io.Copy(io.Discard, r)
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("part factory never started")
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-canceled:
+	case <-ctx.Done():
+		t.Fatal("closing upload did not cancel its part factory")
+	}
+	if ctx.Err() != nil {
+		t.Fatal("upload only stopped after the caller context expired")
+	}
+	<-done
+}
+
 func TestSSEReconnectUsesCompletedCursor(t *testing.T) {
 	for _, tt := range []struct {
 		name, suffix, cursor string
@@ -408,7 +845,11 @@ func TestSSEStopsBufferedDelivery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer s.Close()
+		t.Cleanup(func() {
+			if err := s.Close(); err != nil {
+				t.Error(err)
+			}
+		})
 		if e, err := s.Next(); err != nil || e.Data != "first" {
 			t.Fatalf("first event = %v, err = %v", e, err)
 		}
@@ -427,6 +868,59 @@ type onCloseReader struct {
 }
 
 func (r onCloseReader) Close() error { return r.close() }
+
+type terminalReader struct{ err error }
+
+func (r terminalReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestReceiveSSETerminalErrors(t *testing.T) {
+	closeErr := errors.New("fixture close failure")
+	readErr := errors.New("fixture read failure")
+	for _, tt := range []struct {
+		name               string
+		readErr, closeErr  error
+		wantFirst, wantAlt error
+		connections        int
+	}{
+		{"EOF with close failure", io.EOF, closeErr, io.EOF, closeErr, 1},
+		{"read reset with close failure", syscall.ECONNRESET, closeErr, syscall.ECONNRESET, closeErr, 1},
+		{"wrapped clean EOF", fmt.Errorf("fixture: %w", io.EOF), nil, nil, nil, 2},
+		{"EOF with another cause", errors.Join(io.EOF, readErr), nil, io.EOF, readErr, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var connections, closes int
+			transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+				connections++
+				if connections > 1 {
+					return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+				}
+				body := onCloseReader{terminalReader{tt.readErr}, func() error {
+					closes++
+					return tt.closeErr
+				}}
+				headers := http.Header{"Content-Type": {"text/event-stream"}}
+				return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: body}, nil
+			})
+			c := clientFor(t, DefaultConfig(), WithRoundTripper(transport))
+			req, err := c.NewRequest(t.Context(), http.MethodGet, "https://fixture.test/events")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := DefaultSSEOptions()
+			cfg.MaxReconnects, cfg.ReconnectDelay = 1, time.Millisecond
+			err = c.ReceiveSSE(req, cfg, func(context.Context, Event) error {
+				t.Error("unexpected event")
+				return nil
+			})
+			if !errors.Is(err, tt.wantFirst) || tt.wantAlt != nil && !errors.Is(err, tt.wantAlt) {
+				t.Fatalf("ReceiveSSE error = %v, want causes %v and %v", err, tt.wantFirst, tt.wantAlt)
+			}
+			if connections != tt.connections || closes != 1 {
+				t.Fatalf("connections = %d, want %d, closes = %d, want 1", connections, tt.connections, closes)
+			}
+		})
+	}
+}
 
 func TestDownloadFileClosesResponseBeforePublishing(t *testing.T) {
 	closeFailure := errors.New("fixture close failure")

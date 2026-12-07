@@ -3,6 +3,7 @@ package httpclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -26,6 +27,9 @@ type ProgressFunc func(context.Context, Progress) error
 
 // FilePart supplies one open-per-attempt file or an explicitly one-shot Reader.
 // Size=-1 means unknown. Successfully constructed requests own any supplied closer.
+// Open runs on the upload goroutine and must return without panicking and honor
+// context cancellation. Closing an io.ReadCloser should unblock
+// its reads; a Reader without Close must return from Read on its own.
 type FilePart struct {
 	Field, Filename, ContentType string
 	Open                         BodyFactory
@@ -35,10 +39,13 @@ type FilePart struct {
 
 // MultipartSpec describes repeated form values and streamed file parts.
 type MultipartSpec struct {
-	Fields   url.Values
-	Files    []FilePart
+	Fields url.Values
+	Files  []FilePart
+	// Progress runs on the upload goroutine. Return an error to stop delivery.
 	Progress ProgressFunc
 }
+
+type uploadContextKey struct{}
 
 // Multipart builds a streaming payload. Files are opened only on execution.
 func Multipart(spec MultipartSpec) Body {
@@ -149,13 +156,28 @@ func prepareMultipart(spec MultipartSpec, limits Limits) (Body, error) {
 		size += f.Size
 	}
 	open := func(ctx context.Context) (io.ReadCloser, error) {
+		uploadCtx, _ := ctx.Value(uploadContextKey{}).(context.Context)
+		responseCtx := ctx
+		if uploadCtx != nil {
+			ctx = uploadCtx
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		ctx, cancel := context.WithCancel(ctx)
 		pr, pw := io.Pipe()
-		m := &uploadPipe{PipeReader: pr}
+		m := &uploadPipe{PipeReader: pr, cancel: cancel}
+		// The operation can end independently of the upload source. Unblock
+		// pipe I/O on its cancellation, even if closing the source takes time.
+		m.stopResponse = context.AfterFunc(responseCtx, func() { _ = pr.Close() })
 		m.mu.Lock()
-		m.stop = context.AfterFunc(ctx, func() { _ = m.Close() })
+		m.stop = context.AfterFunc(ctx, func() { _ = m.closeSource() })
 		m.mu.Unlock()
 		go func() {
 			err := writeParts(ctx, pw, func(dst io.Writer, f FilePart) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				var r io.Reader = f.Reader
 				if f.Open != nil {
 					src, e := f.Open(ctx)
@@ -197,6 +219,11 @@ func prepareMultipart(spec MultipartSpec, limits Limits) (Body, error) {
 				}
 				return e
 			})
+			if err != nil {
+				// The pipe treats a bare EOF as success. An error from a file
+				// factory, progress callback or cleanup must fail the upload.
+				err = fmt.Errorf("write multipart body: %w", err)
+			}
 			_ = pw.CloseWithError(err)
 		}()
 		return m, nil
@@ -210,10 +237,12 @@ func (n *countWriter) Write(p []byte) (int, error) { *n += countWriter(len(p)); 
 
 type uploadPipe struct {
 	*io.PipeReader
-	mu     sync.Mutex
-	active io.Closer
-	closed bool
-	stop   func() bool
+	mu           sync.Mutex
+	active       io.Closer
+	closed       bool
+	stop         func() bool
+	stopResponse func() bool
+	cancel       context.CancelFunc
 }
 
 func (p *uploadPipe) set(in io.Closer) bool {
@@ -226,6 +255,11 @@ func (p *uploadPipe) set(in io.Closer) bool {
 	return true
 }
 func (p *uploadPipe) Close() error {
+	p.stopResponse()
+	return errors.Join(p.PipeReader.Close(), p.closeSource())
+}
+
+func (p *uploadPipe) closeSource() error {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -238,11 +272,14 @@ func (p *uploadPipe) Close() error {
 	if stop != nil {
 		stop()
 	}
-	e := p.PipeReader.Close()
+	p.cancel()
+	// Leave the pipe to the producer and the transport. Canceling a source
+	// after final headers must not turn the EOF of a completed upload into
+	// a pipe error or prematurely interrupt the response.
 	if active != nil {
-		e = errors.Join(e, active.Close())
+		return active.Close()
 	}
-	return e
+	return nil
 }
 
 type progressWriter struct {
