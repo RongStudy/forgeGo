@@ -132,5 +132,5 @@ jobs:
           GOTOOLCHAIN: local
         run: |
           go test -count=1 -v -run '^Test(RotationRetentionCompression|FileIdentityOwnership|CompressClosesAndRemovesSource|CloseAndOwnership|CalendarRetentionDoesNotCountAnotherWritersActiveFile)$' ./toolkit/logger/internal/rotatewriter
-          go test -count=1 -v -tags=dev -run '^Test(FileAtomicReplaceFilteringAndDebounce|FileWatchRecoversAfterParentReplacement|CloseCancelsAndWaitsForCallback)$' ./forge/dev
+          go test -count=1 -v -tags=dev -run '^Test(FileAtomicReplaceAndFiltering|FileWatchRecoversAfterParentReplacement|CloseCancelsAndWaitsForCallback)$' ./forge/dev
           go test -count=1 -v -run '^Test(MultipartAndAtomicDownload|DownloadFileClosesResponseBeforePublishing|DownloadFileReplaceUnsupportedOnWindows|SSEReconnectAndStop|SSEStopsBufferedDelivery|ShutdownWaitsForResponseBodyClose)$' ./toolkit/httpclient

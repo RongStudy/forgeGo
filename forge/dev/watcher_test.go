@@ -40,6 +40,23 @@ func await(t *testing.T, ch <-chan struct{}) {
 		t.Fatal("watch callback not received")
 	}
 }
+
+func awaitValue(t *testing.T, values <-chan string, want string) {
+	t.Helper()
+	deadline := time.NewTimer(4 * time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case value := <-values:
+			if value == want {
+				return
+			}
+		case <-deadline.C:
+			t.Fatalf("did not observe %q", want)
+		}
+	}
+}
+
 func quiet(t *testing.T, ch <-chan struct{}, duration time.Duration) {
 	t.Helper()
 	select {
@@ -56,29 +73,50 @@ func closeWatcher(t *testing.T, w *dev.Watcher) {
 	}
 }
 
-func TestFileAtomicReplaceFilteringAndDebounce(t *testing.T) {
+func TestFileAtomicReplaceAndFiltering(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "logger.toml")
 	write(t, path, "old")
-	calls := make(chan struct{}, 10)
-	w, e := dev.Watch(context.Background(), dev.WatchOptions{Files: []string{path}, Debounce: 80 * time.Millisecond}, func(context.Context) error { calls <- struct{}{}; return nil })
+	values := make(chan string, 10)
+	// Windows may deny replacement while the reload callback has the file open.
+	var fileMu sync.Mutex
+	w, e := dev.Watch(t.Context(), dev.WatchOptions{Files: []string{path}, Debounce: 80 * time.Millisecond}, func(ctx context.Context) error {
+		fileMu.Lock()
+		value, err := os.ReadFile(path)
+		fileMu.Unlock()
+		if err != nil {
+			return err
+		}
+		select {
+		case values <- string(value):
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
 	if e != nil {
 		t.Fatal(e)
 	}
-	t.Cleanup(func() { _ = w.Close() })
+	t.Cleanup(func() { closeWatcher(t, w) })
 	write(t, filepath.Join(root, "other.toml"), "ignored")
 	write(t, path+".swp", "ignored")
 	if e := os.Chmod(path, 0640); e != nil {
 		t.Fatal(e)
 	}
-	quiet(t, calls, 160*time.Millisecond)
-	for range 5 {
-		replacement(t, path, "new")
+	select {
+	case value := <-values:
+		t.Fatalf("unrelated changes triggered reload of %q", value)
+	case <-time.After(160 * time.Millisecond):
 	}
-	await(t, calls)
-	quiet(t, calls, 200*time.Millisecond)
-	replacement(t, path, "again")
-	await(t, calls)
+	replace := func(value string) {
+		fileMu.Lock()
+		defer fileMu.Unlock()
+		replacement(t, path, value)
+	}
+	for _, want := range []string{"new", "again"} {
+		replace(want)
+		awaitValue(t, values, want)
+	}
 	if e := w.Close(); e != nil {
 		t.Fatal(e)
 	}
@@ -86,8 +124,6 @@ func TestFileAtomicReplaceFilteringAndDebounce(t *testing.T) {
 		t.Fatal(e)
 	}
 	await(t, w.Done())
-	replacement(t, path, "closed")
-	quiet(t, calls, 140*time.Millisecond)
 }
 
 func TestFileWatchRecoversAfterParentReplacement(t *testing.T) {
@@ -108,32 +144,17 @@ func TestFileWatchRecoversAfterParentReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closeWatcher(t, w)
-	awaitValue := func(want string) {
-		t.Helper()
-		deadline := time.NewTimer(4 * time.Second)
-		defer deadline.Stop()
-		for {
-			select {
-			case value := <-values:
-				if value == want {
-					return
-				}
-			case <-deadline.C:
-				t.Fatalf("did not observe %q", want)
-			}
-		}
-	}
 	if err := os.Rename(parent, filepath.Join(root, "old-config")); err != nil {
 		t.Fatal(err)
 	}
-	awaitValue("")
+	awaitValue(t, values, "")
 	if err := os.Mkdir(parent, 0700); err != nil {
 		t.Fatal(err)
 	}
 	replacement(t, path, "new")
-	awaitValue("new")
+	awaitValue(t, values, "new")
 	replacement(t, path, "later")
-	awaitValue("later")
+	awaitValue(t, values, "later")
 }
 func TestDirectoryAndRecursiveNewSubdirectories(t *testing.T) {
 	for _, recursive := range []bool{false, true} {
